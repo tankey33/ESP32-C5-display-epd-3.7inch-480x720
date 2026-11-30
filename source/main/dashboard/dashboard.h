@@ -28,6 +28,7 @@ void dashboard_clock_start(void);
 bool dashboard_local_time(struct tm *now);
 bool dashboard_quote_due(void);
 void dashboard_quote_init(void);
+esp_err_t dashboard_quote_settings(int action, unsigned *mode, unsigned *used);
 #define QUOTE_IMPORT_BYTES 8192
 esp_err_t dashboard_quote_export(char **content, size_t *length);
 esp_err_t dashboard_quote_import(char *content, unsigned *bad_row);

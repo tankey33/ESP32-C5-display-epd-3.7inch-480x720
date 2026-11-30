@@ -13,6 +13,7 @@ idf_component_register(
         "dashboard/dashboard_data.c"
         "dashboard/page_data.c"
         "dashboard/dashboard_draw.c"
+        "dashboard/quote_picker.c"
         "qrcode/qrcode.c"
         "tf_card/tf_card.c"
         "wifi_mgr/wifi_mgr.c"

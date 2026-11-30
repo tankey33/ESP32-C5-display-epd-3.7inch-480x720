@@ -1,3 +1,6 @@
+#include "quote_picker.h"
+#include "esp_random.h"
+#include "nvs.h"
 #include "dashboard.h"
 #include "page_data.h"
 #include "axp2101.h"
@@ -14,7 +17,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-typedef enum { RECT, CIRCLE, GLYPH, BITMAP, DASH } shape_t;
+typedef enum { RECT, CIRCLE, GLYPH, NATIVE_GLYPH, BITMAP, DASH } shape_t;
 typedef struct {
     shape_t shape;
     int x, y, w, h, scale;
@@ -23,7 +26,7 @@ typedef struct {
 } draw_op_t;
 
 /* Render the display a column at a time to avoid a 172800-byte framebuffer. */
-static draw_op_t s_ops[200];
+static draw_op_t s_ops[256];
 static size_t s_count;
 static size_t s_sent;
 static unsigned s_rotation;
@@ -77,6 +80,39 @@ typedef struct { uint16_t code; uint16_t row[16]; } quote_glyph_t;
 extern const quote_glyph_t quote_font_start[] asm("_binary_quote_font_bin_start");
 extern const uint8_t quote_font_end[] asm("_binary_quote_font_bin_end");
 
+typedef struct {
+    uint32_t key;
+    uint8_t width, height, stride;
+    const uint8_t *bits;
+} native_glyph_t;
+#include "native_glyphs.h"
+
+static const native_glyph_t *native_glyph(unsigned code, int scale)
+{
+    const unsigned key = scale * 65536u + code;
+    size_t lo = 0, hi = sizeof(native_glyphs) / sizeof(native_glyphs[0]);
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (native_glyphs[mid].key == key) return &native_glyphs[mid];
+        if (native_glyphs[mid].key < key) lo = mid + 1;
+        else hi = mid;
+    }
+    return NULL;
+}
+
+static int glyph_advance(unsigned code, int scale)
+{
+    const native_glyph_t *known = native_glyph(code, scale);
+    return known ? known->width : (code < 128 ? 10 : 17) * scale;
+}
+
+static int scaled_text_width(const char *value, int scale)
+{
+    int width = 0;
+    while (*value) width += glyph_advance(next_code(&value), scale);
+    return width;
+}
+
 static const uint16_t *find_glyph(unsigned code)
 {
     for (size_t i = 0; i < sizeof(glyphs) / sizeof(glyphs[0]); ++i) {
@@ -105,7 +141,14 @@ static void text(int x, int y, const char *value, int scale, uint8_t color)
 {
     while (*value) {
         unsigned code = next_code(&value);
-        const int advance = (code < 128 ? 10 : 17) * scale;
+        const int advance = glyph_advance(code, scale);
+        const native_glyph_t *native = native_glyph(code, scale);
+        if (native) {
+            add((draw_op_t){.shape = NATIVE_GLYPH, .x = x, .y = y, .w = native->width,
+                .h = native->height, .scale = native->stride, .color = color, .bits = native->bits});
+            x += advance;
+            continue;
+        }
         const uint16_t *rows = find_glyph(code);
         if (rows) {
             add((draw_op_t){.shape = GLYPH, .x = x, .y = y, .w = 16 * scale,
@@ -117,7 +160,7 @@ static void text(int x, int y, const char *value, int scale, uint8_t color)
 
 static void centered(int center, int y, const char *value, int scale, uint8_t color)
 {
-    text(center - text_width(value) * scale / 2, y, value, scale, color);
+    text(center - scaled_text_width(value, scale) / 2, y, value, scale, color);
 }
 
 static int month_length(int year, int month)
@@ -212,7 +255,7 @@ static bool quote_text_valid(const char *value)
     int width = 0;
     for (const char *p = value; *p;) {
         const unsigned code = next_code(&p);
-        if (!find_glyph(code)) return false;
+        if (!native_glyph(code, 1) && !find_glyph(code)) return false;
         width += code < 128 ? 10 : 17;
     }
     return width > 0 && width <= 434;
@@ -340,37 +383,101 @@ esp_err_t dashboard_quote_preview(const char *content)
     return ESP_OK;
 }
 
+static quote_picker_t quote_state;
+static bool quote_state_loaded;
+
+static void quote_load_state(void)
+{
+    if (quote_state_loaded) return;
+    nvs_handle_t handle;
+    if (nvs_open("quotes", NVS_READONLY, &handle) == ESP_OK) {
+        size_t size = sizeof(quote_state);
+        if (nvs_get_blob(handle, "state_v1", &quote_state, &size) != ESP_OK ||
+                size != sizeof(quote_state) || quote_state.magic != 0x51504b31 ||
+                quote_state.count > QUOTE_PICK_MAX || quote_state.mode > 1)
+            memset(&quote_state, 0, sizeof(quote_state));
+        nvs_close(handle);
+    }
+    quote_state.magic = 0x51504b31;
+    quote_state_loaded = true;
+}
+
+static esp_err_t quote_save_state(void)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open("quotes", NVS_READWRITE, &handle);
+    if (err != ESP_OK) return err;
+    err = nvs_set_blob(handle, "state_v1", &quote_state, sizeof(quote_state));
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    return err;
+}
+
+esp_err_t dashboard_quote_settings(int action, unsigned *mode, unsigned *used)
+{
+    if (!s_quote_lock) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_quote_lock, portMAX_DELAY);
+    quote_load_state();
+    esp_err_t err = ESP_OK;
+    if (action >= 0) {
+        quote_picker_t previous = quote_state;
+        quote_state.count = 0;
+        if (action < 2) quote_state.mode = action;
+        err = quote_save_state();
+        if (err != ESP_OK) quote_state = previous;
+    }
+    *mode = quote_state.mode;
+    *used = quote_state.count;
+    xSemaphoreGive(s_quote_lock);
+    return err;
+}
+
+static uint32_t quote_hash(const char *value)
+{
+    uint32_t hash = 2166136261u;
+    while (*value) hash = (hash ^ (unsigned char)*value++) * 16777619u;
+    return hash ? hash : 1;
+}
+
 static bool sd_quote(size_t day, char *line, const char **fields)
 {
     if (!tf_card_is_mounted()) return false;
     FILE *file = fopen(QUOTE_FILE, "r");
     if (!file) return false;
-    bool found = false;
+    static uint32_t ids[QUOTE_PICK_MAX];
+    static long offsets[QUOTE_PICK_MAX];
     size_t count = 0;
-    /* First count valid entries, then select by date. */
-    for (int pass = 0; pass < 2 && !found; ++pass) {
-        size_t index = 0;
-        while (fgets(line, QUOTE_LINE_BYTES, file)) {
-            const size_t end = strcspn(line, "\r\n");
-            if (!line[end] && !feof(file)) {
-                int ch;
-                while ((ch = fgetc(file)) != '\n' && ch != EOF) {}
-                continue;
-            }
-            line[end] = 0;
-            if (!parse_quote(line, fields)) continue;
-            if (pass == 0) ++count;
-            else if (index++ == day % count) {
-                found = true;
-                break;
-            }
+    while (count < QUOTE_PICK_MAX) {
+        long offset = ftell(file);
+        if (offset < 0 || !fgets(line, QUOTE_LINE_BYTES, file)) break;
+        size_t end = strcspn(line, "\r\n");
+        if (!line[end] && !feof(file)) {
+            int byte;
+            while ((byte = fgetc(file)) != '\n' && byte != EOF) {}
+            continue;
         }
-        if (!count || ferror(file)) break;
-        rewind(file);
+        line[end] = 0;
+        uint32_t id = quote_hash(line);
+        if (!parse_quote(line, fields)) continue;
+        size_t i = 0;
+        while (i < count && ids[i] != id) ++i;
+        if (i != count) continue;
+        offsets[count] = offset;
+        ids[count++] = id;
     }
+    quote_load_state();
+    const uint32_t before = quote_state.day;
+    const uint32_t selected = quote_pick(&quote_state, ids, count, day, esp_random());
+    if (before != quote_state.day && quote_save_state() != ESP_OK)
+        ESP_LOGW("dashboard", "日签进度保存失败");
+    size_t i = 0;
+    while (i < count && ids[i] != selected) ++i;
+    bool found = i < count && fseek(file, offsets[i], SEEK_SET) == 0 &&
+        fgets(line, QUOTE_LINE_BYTES, file);
     fclose(file);
-    if (found) ESP_LOGI("dashboard", "Daily quote read from " QUOTE_FILE);
-    return found;
+    if (!found) return false;
+    line[strcspn(line, "\r\n")] = 0;
+    return parse_quote(line, fields);
 }
 
 static int quote_day(struct tm *local)
@@ -425,7 +532,18 @@ static void quote_layout(const struct tm *local, int day)
             if (parse_quote(strcpy(saved, s_quote_preview), fields)) entry = fields;
             s_quote_preview[0] = 0;
             ESP_LOGI("dashboard", "Selected quote displayed");
-        } else if (sd_quote(date_index, saved, fields)) entry = fields;
+        } else if (sd_quote(day < 0 ? 0 : date_index, saved, fields)) entry = fields;
+        else {
+            uint32_t ids[sizeof(quotes) / sizeof(quotes[0])];
+            for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); ++i) ids[i] = quote_hash(quotes[i][0]);
+            quote_load_state();
+            const uint32_t before = quote_state.day;
+            const uint32_t selected = quote_pick(&quote_state, ids, sizeof(ids) / sizeof(ids[0]),
+                day < 0 ? 0 : date_index, esp_random());
+            if (before != quote_state.day) (void)quote_save_state();
+            for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); ++i)
+                if (ids[i] == selected) { entry = quotes[i]; break; }
+        }
         xSemaphoreGive(s_quote_lock);
     }
     const int first_width = text_width(entry[QUOTE_FIRST]);
@@ -542,7 +660,7 @@ static void weather_layout(void)
     char line[40], a[14], b[14];
     if (clock_valid) {
         snprintf(line, sizeof(line), "%02d:%02d", local.tm_hour, local.tm_min);
-        text(24, 66, line, 2, GREEN);
+        text(24, 66, line, 2, BLACK);
     }
     if (!dashboard_weather_ready()) {
         centered(240, 279, "天气时钟", 3, BLUE);
@@ -571,14 +689,12 @@ static void weather_layout(void)
 
     weather_icon(105, 214, 67, w->code);
     reading(line, sizeof(line), w->temperature, "");
-    centered(283, 136, line, 8, BLUE);
-    text(403, 162, "C", 3, BLUE);
-    circle(396, 171, 5, BLUE);
-    circle(396, 171, 3, WHITE);
+    centered(283, 136, line, 8, BLACK);
+    text(390, 162, "°C", 3, BLACK);
     centered(279, 277, weather_label(w->code), 2, BLACK);
     reading(a, sizeof(a), w->daily[0].low, "");
     reading(b, sizeof(b), w->daily[0].high, "");
-    snprintf(line, sizeof(line), "%s / %s C", a, b);
+    snprintf(line, sizeof(line), "%s ~ %s °C", a, b);
     centered(279, 322, line, 2, BLACK);
 
     rect(24, 372, 432, 2, BLUE);
@@ -586,15 +702,15 @@ static void weather_layout(void)
     rect(312, 394, 2, 83, BLUE);
     centered(96, 397, "湿度", 2, BLACK);
     reading(line, sizeof(line), w->humidity, "%");
-    centered(96, 441, line, 2, GREEN);
+    centered(96, 441, line, 2, BLACK);
     static const char *directions[] = {"北风","东北风","东风","东南风","南风","西南风","西风","西北风"};
     centered(240, 397, w->direction < 0 || w->direction > 360 ? "风速" :
         directions[((w->direction + 22) / 45) % 8], 2, BLACK);
-    reading(line, sizeof(line), w->wind, " M/S");
-    centered(240, 441, line, 2, GREEN);
+    reading(line, sizeof(line), w->wind, " m/s");
+    centered(240, 441, line, 2, BLACK);
     centered(384, 397, w->nmc ? "空气质量" : "US AQI", 2, BLACK);
     reading(line, sizeof(line), w->aqi, "");
-    centered(384, 441, line, 2, GREEN);
+    centered(384, 441, line, 2, BLACK);
     rect(24, 503, 432, 2, BLUE);
 
     for (int i = 0; i < WEATHER_DAYS; ++i) {
@@ -603,9 +719,9 @@ static void weather_layout(void)
         weather_icon(x, 572, 18, w->daily[i].code);
         reading(a, sizeof(a), w->daily[i].low, "");
         reading(b, sizeof(b), w->daily[i].high, "");
-        snprintf(line, sizeof(line), "%s/%s", a, b);
+        snprintf(line, sizeof(line), "%s~%s", a, b);
         centered(x, 604, line, 1, BLACK);
-        centered(x, 634, weather_label(w->daily[i].code), 1, RED);
+        centered(x, 634, weather_label(w->daily[i].code), 1, BLACK);
     }
     text(247, 687, w->nmc ? "中央气象台" : "OPEN-METEO / CAMS", 1, BLACK);
 }
@@ -616,7 +732,7 @@ static void clipped_text(int x, int y, const char *value, int scale, int width, 
     const char *p = value, *end = value;
     int used = 0;
     while (*p) {
-        used += (next_code(&p) < 128 ? 10 : 17) * scale;
+        used += glyph_advance(next_code(&p), scale);
         if (used > width || p - value >= sizeof(line)) break;
         end = p;
     }
@@ -667,7 +783,7 @@ static void trip_layout(void)
     page_trip_weather_t weather;
     if (page_trip_weather(&trip, &weather)) {
         weather_icon(75, 604, 34, weather.code);
-        snprintf(line, sizeof(line), "%d/%d C", weather.high, weather.low);
+        snprintf(line, sizeof(line), "%d ~ %d °C", weather.low, weather.high);
         text(134, 565, line, 3, BLACK);
         if (weather.rain >= 0)
             snprintf(line, sizeof(line), "%s  降水 %d%%", weather_label(weather.code), weather.rain);
@@ -712,7 +828,7 @@ static void history_layout(const struct tm *now, int day)
         int width = 0;
         while (*end) {
             const char *next = end;
-            width += (next_code(&next) < 128 ? 10 : 17) * 2;
+            width += glyph_advance(next_code(&next), 2);
             if (width > 415 || next - p >= sizeof(row)) break;
             end = next;
         }
@@ -741,6 +857,8 @@ static bool ink(const draw_op_t *op, int dx, int dy)
         const int x = dx - op->scale, y = dy - op->scale;
         return x * x + y * y <= op->scale * op->scale;
     }
+    case NATIVE_GLYPH:
+        return (((const uint8_t *)op->bits)[dy * op->scale + dx / 8] >> (7 - dx % 8)) & 1;
     case GLYPH:
         return (((const uint16_t *)op->bits)[dy / op->scale] >> (15 - dx / op->scale)) & 1;
     case BITMAP: {

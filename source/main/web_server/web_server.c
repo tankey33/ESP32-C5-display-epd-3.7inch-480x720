@@ -467,6 +467,24 @@ static esp_err_t weather_policy(httpd_req_t *req)
     return send_json(req, dashboard_weather_offline() ? "{\"offline\":true}" : "{\"offline\":false}");
 }
 
+static esp_err_t quote_settings_handler(httpd_req_t *req)
+{
+    int action = -1;
+    if (req->method == HTTP_POST) {
+        char body[8];
+        if (read_json_body(req, body, sizeof(body)) != ESP_OK ||
+                strlen(body) != 1 || body[0] < '0' || body[0] > '2')
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "无效的日签设置");
+        action = body[0] - '0';
+    }
+    unsigned mode, used;
+    if (dashboard_quote_settings(action, &mode, &used) != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "日签进度读写失败");
+    char json[64];
+    snprintf(json, sizeof(json), "{\"mode\":%u,\"used\":%u}", mode, used);
+    return send_json(req, json);
+}
+
 static esp_err_t quotes_get(httpd_req_t *req)
 {
     char *content = NULL;
@@ -1367,7 +1385,7 @@ esp_err_t web_server_start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = 80;
-    config.max_uri_handlers = 56;
+    config.max_uri_handlers = 58;
     config.stack_size = 12288;
     config.max_open_sockets = 7;
     config.recv_wait_timeout = 5;
@@ -1422,6 +1440,8 @@ esp_err_t web_server_start(void)
         { .uri = "/api/todo", .method = HTTP_POST, .handler = todo_post },
         { .uri = "/api/quotes", .method = HTTP_GET, .handler = quotes_get },
         { .uri = "/api/quotes", .method = HTTP_POST, .handler = quotes_post },
+        { .uri = "/api/quotes/settings", .method = HTTP_GET, .handler = quote_settings_handler },
+        { .uri = "/api/quotes/settings", .method = HTTP_POST, .handler = quote_settings_handler },
         { .uri = "/api/quotes/show", .method = HTTP_POST, .handler = quote_show_post },
         { .uri = "/api/status", .method = HTTP_GET, .handler = status_get_handler },
         { .uri = "/api/wifi/scan", .method = HTTP_GET, .handler = wifi_scan_handler },

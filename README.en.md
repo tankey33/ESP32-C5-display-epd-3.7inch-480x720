@@ -97,3 +97,8 @@ The optional Clean Six-Ink preset suppresses isolated chromatic dots in flat are
 
 
 Inspired by ForFilm’s six-ink workflow, separate preview and editor, and visible job progress. No upstream code, UI assets, or palette values were imported. FrameFilm is GPL-3.0. [FrameFilm / ForFilm](https://github.com/kirmisaki/FrameFilm/tree/main/tools/ForFilm)
+
+
+### v2026.11.30.1
+
+Native-size Latin glyphs, consistent temperature units, and persistent sequential or shuffled quote selection. The existing quote library format and OTP waveform remain compatible. See docs/waveform-notes.md.

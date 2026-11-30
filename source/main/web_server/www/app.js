@@ -623,7 +623,7 @@
           if (t === 'weather' && !weatherBusy.value) loadWeatherLocation();
           if (t === 'weather' && !weatherPolicyBusy.value) loadWeatherPolicy();
           if (t === 'todo' && !todoLoaded.value && !todoBusy.value) loadTodo();
-          if (t === 'quote' && !quotesLoaded.value && !quoteBusy.value) loadQuotes();
+          if (t === 'quote') { quoteSettings(); if (!quotesLoaded.value && !quoteBusy.value) loadQuotes(); }
           if (t === 'trip' && !tripsLoaded.value && !tripBusy.value) loadTrips();
           if (t === 'history' && !historyBusy.value) loadHistory();
           if (t === 'settings' && !scheduleBusy.value && !scheduleDirty.value) loadDisplaySchedule();
@@ -1280,6 +1280,16 @@
             quoteBusy.value = false;
           }
         };
+        const quoteMode = ref(0), quoteUsed = ref(0);
+        const quoteSettings = async (action = null) => {
+          try {
+            const data = await fetchJson('/api/quotes/settings', action === null ? {} :
+              {method:'POST',body:String(action)}, 5000);
+            quoteMode.value = data.mode;
+            quoteUsed.value = data.used;
+            if (action !== null) quoteStatus.value = '日签设置已保存，下次换日生效';
+          } catch (error) { quoteStatus.value = '日签设置失败：' + error.message; }
+        };
         const loadQuotes = () => runQuoteAction(async () => {
           await readQuotes();
           return '';
@@ -1847,7 +1857,7 @@
           shortcutMode, shortcutBusy, shortcutLoaded, shortcutStatus, saveShortcut,
           lunarYear, lunarBusy, lunarStatus, updateLunarYear,
           quoteDraft, quoteEntries, quotesLoaded, quoteBusy, quoteStatus, loadQuotes, addQuote,
-          importQuotes, downloadQuoteTemplate, showQuote,
+          importQuotes, downloadQuoteTemplate, showQuote, quoteMode, quoteUsed, quoteSettings,
           weatherOffline, weatherPolicyLoaded, weatherPolicyBusy, setWeatherOffline,
           panelWidth, panelHeight, panelRotation, tab, text, bg, fg, fontSize, busy, busyLabel, status, statusClass, colors,
           canvas, appearanceCanvas, fileInput, imageName, imageEl, imgW, imgH, quant, dragging,

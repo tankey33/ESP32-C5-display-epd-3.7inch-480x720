@@ -268,6 +268,14 @@
         <span class="hint" v-if="quotesLoaded">{{ quoteEntries.length }} 条 · SD 卡</span>
       </div>
       <p class="hint">屏幕提示本年农历缺失时，选择所需年份并写入 SD 卡。</p>
+      <div class="todo-actions">
+        <label>日签顺序 <select :value="quoteMode" @change="quoteSettings(Number($event.target.value))">
+          <option :value="0">按顺序</option><option :value="1">随机（一轮内不重复）</option>
+        </select></label>
+        <button type="button" class="ghost-btn" @click="quoteSettings(2)">重置本轮</button>
+        <span v-if="quoteMode === 1" class="hint">本轮已用 {{ quoteUsed }} 条</span>
+      </div>
+      <p v-if="quotesLoaded && quoteEntries.length > 0 && quoteEntries.length < 7" class="hint">句库不足 7 条，一周内可能重复。</p>
       <form class="todo-actions" @submit.prevent="updateLunarYear">
         <label>农历年份<input type="number" v-model.number="lunarYear" min="2025" max="2099" step="1" required></label>
         <button type="submit" class="ghost-btn" :disabled="lunarBusy || !deviceOnline">更新全年农历到 SD</button>
