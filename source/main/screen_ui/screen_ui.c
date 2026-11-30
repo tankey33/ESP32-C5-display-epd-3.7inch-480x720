@@ -72,7 +72,7 @@ typedef struct {
 static qr_stream_t s_stream;
 static int ui_width=SCREEN_WIDTH, ui_height=SCREEN_HEIGHT;
 static unsigned ui_rotation;
-static char saved_title[48], saved_url[96];
+static char saved_title[48], saved_url[96], saved_ssid[48];
 
 static int font_index(char c)
 {
@@ -93,6 +93,8 @@ static uint8_t glyph_pixel(char c, int gx, int gy)
 static void draw_text_row(uint8_t *col, int x, int y, const char *text, int scale)
 {
     int len = (int)strlen(text);
+    if (len == 0) return;
+    while (scale > 1 && len * (FONT_W + 1) * scale > ui_width - 56) --scale;
     int tw = len * (FONT_W + 1) * scale - scale;
     int start_x = (ui_width - tw) / 2;
     if (x < start_x || x >= start_x + tw) {
@@ -136,9 +138,9 @@ static void paint_column(qr_stream_t *s, int x)
 {
     memset(s->col, SCREEN_COLOR_WHITE, SCREEN_HEIGHT);
     if (s->qr_size == 0) {
-        draw_text_row(s->col, x, 240, "ready to setup", 4);
-        draw_text_row(s->col, x, 340, "WiFi AP OPEN", 4);
-        draw_text_row(s->col, x, 400, s->url, 3);
+        draw_text_row(s->col, x, ui_height / 2 - 64, "Ready to set up", 4);
+        draw_text_row(s->col, x, ui_height / 2 - 8, "Connect to the open Wi-Fi", 2);
+        draw_text_row(s->col, x, ui_height / 2 + 24, s->url, 2);
         return;
     }
     for (int y = 0; y < ui_height; y++) {
@@ -147,10 +149,12 @@ static void paint_column(qr_stream_t *s, int x)
     if (s->title) {
         draw_text_row(s->col, x, 36, s->title, 3);
     }
-    if (s->url) {
-        draw_text_row(s->col, x, ui_height - 70, s->url, 2);
+    if (s_wifi_qr) {
+        draw_text_row(s->col, x, 68, "Scan to join Wi-Fi", 2);
+        draw_text_row(s->col, x, ui_height - 96, saved_ssid, 2);
     }
-    if (s_wifi_status) draw_text_row(s->col, x, ui_height - 41, s_wifi_status, 2);
+    if (s->url) draw_text_row(s->col, x, ui_height - 64, s->url, 2);
+    if (s_wifi_status) draw_text_row(s->col, x, ui_height - 44, s_wifi_status, 2);
 }
 
 static uint8_t qr_pair_byte(qr_stream_t *s, size_t pixel_index)
@@ -182,6 +186,22 @@ static esp_err_t qr_read_cb(void *context, uint8_t *buffer, size_t capacity, siz
     return ESP_OK;
 }
 
+/* 旋转后重新分配二维码区域，为标题、静区和连接信息留出空间。 */
+static void place_qr(qr_stream_t *stream)
+{
+    if (!stream->qr_size) return;
+    const int quiet = stream->qr_size + 8;
+    const int available = ui_height - 192;
+    const int max_width = ui_width - 56;
+    int scale = (max_width < available ? max_width : available) / quiet;
+    if (scale < 1) scale = 1;
+    if (scale > 12) scale = 12;
+    const int size = stream->qr_size * scale;
+    stream->scale = scale;
+    stream->origin_x = (ui_width - size) / 2;
+    stream->origin_y = (ui_height - size) / 2;
+}
+
 static esp_err_t show_qr(const char *title, const char *url, const char *payload, bool wifi)
 {
     int qr_size = 0;
@@ -198,19 +218,8 @@ static esp_err_t show_qr(const char *title, const char *url, const char *payload
         return ESP_FAIL;
     }
 
-    int quiet = qr_size + 8;
-    int scale = (ui_width < ui_height ? ui_width : ui_height) / quiet;
-    if (scale < 2) {
-        scale = 2;
-    }
-    if (scale > 12) {
-        scale = 12;
-    }
-
     s_stream.qr_size = qr_size;
-    s_stream.scale = scale;
-    s_stream.origin_x = (ui_width - qr_size * scale) / 2;
-    s_stream.origin_y = (ui_height - qr_size * scale) / 2 - 10;
+    place_qr(&s_stream);
     snprintf(saved_title, sizeof(saved_title), "%s", title ? title : "");
     s_stream.title = saved_title;
     snprintf(saved_url, sizeof(saved_url), "%s", url);
@@ -220,7 +229,7 @@ static esp_err_t show_qr(const char *title, const char *url, const char *payload
     s_wifi_qr = wifi;
     snapshot_wifi_status();
 
-    ESP_LOGI(TAG, "QR %s  modules=%d scale=%d", url, qr_size, scale);
+    ESP_LOGI(TAG, "QR %s  modules=%d scale=%d", url, qr_size, s_stream.scale);
     screen_rotation_note_external();
     esp_err_t err = screen_driver_show_stream(qr_read_cb, &s_stream);
 
@@ -237,7 +246,8 @@ esp_err_t screen_ui_show_wifi_qr(const char *ssid, const char *url)
 {
     char payload[72];
     snprintf(payload, sizeof(payload), "WIFI:T:nopass;S:%s;;", ssid);
-    return show_qr("HOTSPOT MAY SHIFT", url, payload, true);
+    snprintf(saved_ssid, sizeof(saved_ssid), "%s", ssid);
+    return show_qr("Device Wi-Fi", url, payload, true);
 }
 
 esp_err_t screen_ui_show_setup(const char *url)
@@ -266,8 +276,7 @@ esp_err_t screen_ui_redraw_rotation(unsigned rotation)
     snapshot_wifi_status();
     ui_rotation = rotation;
     screen_rotation_size(rotation, &ui_width, &ui_height);
-    s_stream.origin_x = (ui_width - s_stream.qr_size * s_stream.scale) / 2;
-    s_stream.origin_y = (ui_height - s_stream.qr_size * s_stream.scale) / 2 - 10;
+    place_qr(&s_stream);
     s_stream.sent = 0;
     s_stream.last_x = -1;
     return screen_driver_show_stream(qr_read_cb, &s_stream);

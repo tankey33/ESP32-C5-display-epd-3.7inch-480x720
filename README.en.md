@@ -102,3 +102,9 @@ Inspired by ForFilm’s six-ink workflow, separate preview and editor, and visib
 ### v2026.11.30.1
 
 Native-size Latin glyphs, consistent temperature units, and persistent sequential or shuffled quote selection. The existing quote library format and OTP waveform remain compatible. See docs/waveform-notes.md.
+
+### v2026.11.30.2
+
+- The six-color screen aligns titles, dates, and numerical readings using actual glyph ink bounds.
+- The seven-day forecast uses separate high and low rows. Trip forecasts continue to use the arrival date. Wi-Fi setup QR codes resize on rotation.
+- Existing configuration, SD data, and the display frame protocol require no migration. See the [layout specification and previews](docs/layout-spec.md).
