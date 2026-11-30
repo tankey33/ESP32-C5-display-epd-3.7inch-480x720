@@ -175,8 +175,8 @@ static esp_err_t send_job_json(httpd_req_t *req)
         kind == JOB_CLEAR_SCREEN ? "otp6-clear-v1" : FRAME_FORMAT);
 }
 
-extern const uint8_t index_html_start[]        asm("_binary_index_html_start");
-extern const uint8_t index_html_end[]          asm("_binary_index_html_end");
+extern const uint8_t index_html_start[]        asm("_binary_index_html_gz_start");
+extern const uint8_t index_html_end[]          asm("_binary_index_html_gz_end");
 extern const uint8_t pipeline_js_start[]       asm("_binary_eink_pipeline_js_start");
 extern const uint8_t pipeline_js_end[]         asm("_binary_eink_pipeline_js_end");
 extern const uint8_t vue_js_start[]            asm("_binary_vue_global_prod_js_gz_start");
@@ -209,7 +209,16 @@ static esp_err_t send_embedded(httpd_req_t *req, const uint8_t *start, const uin
         httpd_resp_set_hdr(req, "ETag", ASSET_ETAG_HDR);
     }
     httpd_resp_set_hdr(req, "Cache-Control", cache ? cache : "no-cache");
-    return httpd_resp_send(req, (const char *)start, len);
+    /* 避免一次发送大块静态资源导致 TCP 发送窗口阻塞。 */
+    const size_t block_size = 1024;
+    if (len <= block_size) return httpd_resp_send(req, (const char *)start, len);
+    for (size_t offset = 0; offset < len; offset += block_size) {
+        const size_t remaining = len - offset;
+        const size_t block = remaining < block_size ? remaining : block_size;
+        const esp_err_t err = httpd_resp_send_chunk(req, (const char *)start + offset, block);
+        if (err != ESP_OK) return err;
+    }
+    return httpd_resp_send_chunk(req, NULL, 0);
 }
 
 static esp_err_t send_json(httpd_req_t *req, const char *json)
@@ -623,6 +632,7 @@ static esp_err_t refresh_mode_post(httpd_req_t *req)
 
 static esp_err_t root_get_handler(httpd_req_t *req)
 {
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
     return send_embedded(req, index_html_start, index_html_end, "text/html; charset=utf-8", "no-cache");
 }
 

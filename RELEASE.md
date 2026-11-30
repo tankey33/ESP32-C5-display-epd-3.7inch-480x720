@@ -66,3 +66,7 @@ Built with ESP-IDF v5.5.4. The ZIP includes source, flash images, checksums and 
 ### v2026.11.30.3
 
 整合设备本地源码中的 STA 优先连接和 HTTP 服务调整。补强热点回退时的路由尝试与 Wi-Fi 诊断，保留六色屏排版更新及原有分区、NVS 和 SD 卡数据。
+
+### v2026.11.30.4
+
+保留 .3 的 Wi-Fi 重连和地址显示修复，压缩后台首页并分块发送较大的内置资源。修复 HTTP 已响应但首页正文传输超时的情况。

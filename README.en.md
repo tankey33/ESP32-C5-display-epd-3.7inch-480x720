@@ -112,3 +112,7 @@ Native-size Latin glyphs, consistent temperature units, and persistent sequentia
 ### v2026.11.30.3
 
 Holding BOOT first tries the saved router and displays the current LAN HTTP address after DHCP. If the router is unavailable, the setup hotspot starts on 2.4 GHz channel 1. Serial logs include setup startup errors and station disconnect reasons.
+
+### v2026.11.30.4
+
+The management page is gzip-compressed, and large embedded assets are streamed in small chunks to avoid stalling after the HTTP headers.

@@ -21,9 +21,9 @@
     {
       "address": "0x10000",
       "file": "hueleaf-app-0x10000.bin",
-      "size": 2936416,
-      "sha256": "7174011aff65ae5c61c80d0430653ab00b41a5bc97b6ca914af6f8b5a1b167bf"
+      "size": 2898624,
+      "sha256": "d688dfb1b7cefcfd2d2ff3cbf7bee5c768a3f0b2c2cc27fa324b19a163133f89"
     }
   ],
-  "version": "v2026.11.30.3"
+  "version": "v2026.11.30.4"
 }
