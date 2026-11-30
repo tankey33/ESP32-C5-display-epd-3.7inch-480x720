@@ -779,7 +779,10 @@ static void rotation_button(void *arg)
     bool down = false, click_pending = false, held = false;
     const TickType_t double_click = pdMS_TO_TICKS(350);
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(10));
+        /* Slow idle poll, preserve 10ms debounce and gesture timing once active.
+         * Avoid a new ISR/GPIO wake implementation until measured on the board. */
+        vTaskDelay(pdMS_TO_TICKS((down || click_pending || raw != stable ||
+            raw == EINK_ROTATE_BUTTON_ACTIVE_LEVEL) ? 10 : 50));
         const int value = gpio_get_level(EINK_ROTATE_BUTTON);
         const TickType_t now = xTaskGetTickCount();
         if (value != raw) {

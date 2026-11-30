@@ -41,6 +41,7 @@ idf_component_register(
         esp_common
         esp_partition
         esp_timer
+        esp_pm
         esp_wifi
         esp_netif
         esp_event

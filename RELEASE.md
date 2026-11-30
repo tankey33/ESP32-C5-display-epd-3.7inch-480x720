@@ -62,3 +62,7 @@ Built with ESP-IDF v5.5.4. The ZIP includes source, flash images, checksums and 
 更新六色墨水屏排版，统一页首笔画对齐、日期右缘、天气数值及单位。七日预报分开高低温，改善行程、待办、月历、日签、历史与配网的阅读顺序。升级兼容现有分区、SD 数据和配置。
 
 [排版规范与验证方法](docs/layout-spec.md)
+
+### v2026.11.30.3
+
+整合设备本地源码中的 STA 优先连接和 HTTP 服务调整。补强热点回退时的路由尝试与 Wi-Fi 诊断，保留六色屏排版更新及原有分区、NVS 和 SD 卡数据。

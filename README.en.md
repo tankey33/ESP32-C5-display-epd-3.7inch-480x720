@@ -108,3 +108,7 @@ Native-size Latin glyphs, consistent temperature units, and persistent sequentia
 - The six-color screen aligns titles, dates, and numerical readings using actual glyph ink bounds.
 - The seven-day forecast uses separate high and low rows. Trip forecasts continue to use the arrival date. Wi-Fi setup QR codes resize on rotation.
 - Existing configuration, SD data, and the display frame protocol require no migration. See the [layout specification and previews](docs/layout-spec.md).
+
+### v2026.11.30.3
+
+Holding BOOT first tries the saved router and displays the current LAN HTTP address after DHCP. If the router is unavailable, the setup hotspot starts on 2.4 GHz channel 1. Serial logs include setup startup errors and station disconnect reasons.

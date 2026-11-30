@@ -8,6 +8,7 @@
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_pm.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nfc_driver.h"
@@ -182,12 +183,12 @@ static void power_key_task(void *arg)
     bool pending = false;
     TickType_t first = 0;
     while (1) {
-        TickType_t wait = portMAX_DELAY;
+        TickType_t wait = pdMS_TO_TICKS(100); /* latched IRQ fallback during auto light sleep */
         if (pending) {
             const TickType_t elapsed = xTaskGetTickCount() - first;
             wait = elapsed < POWER_DOUBLE_CLICK_TICKS ? POWER_DOUBLE_CLICK_TICKS - elapsed : 0;
         }
-        const bool irq = ulTaskNotifyTake(pdTRUE, wait) != 0;
+        const bool irq = ulTaskNotifyTake(pdTRUE, wait) != 0 || gpio_get_level(pmic_irq) == 0;
         const TickType_t now = xTaskGetTickCount();
         if (pending && now - first >= POWER_DOUBLE_CLICK_TICKS) {
             xTaskNotify(s_screen_task, SCREEN_EVENT_POWER_SHORTCUT, eSetBits);
@@ -222,7 +223,7 @@ static void screen_task(void *arg)
     int64_t last_switch = esp_timer_get_time();
     int64_t quote_retry_at = 0;
     bool pairing = false;
-    bool wifi_icon = false;
+    int64_t reconnect_at = 0;
     int64_t management_started = 0;
     int64_t lan_qr_until = 0;
     int last_trip_cleanup = -1;
@@ -248,8 +249,13 @@ static void screen_task(void *arg)
             const int64_t midnight = (86400 - day.tm_hour * 3600 - day.tm_min * 60 - day.tm_sec) * 1000LL;
             if (midnight < wait_ms) wait_ms = midnight;
         }
-        if (s_management) {
+        if (s_management && (net_sync_auto_close() || s_management_close_pending)) {
             if (wait_ms > 1000) wait_ms = 1000;
+        }
+        if (s_management && !pairing && !wifi_mgr_is_sta_up() && wifi_mgr_has_credentials() &&
+                !s_management_close_pending) {
+            const int64_t retry_wait = (reconnect_at - before_wait) / 1000;
+            if (retry_wait < wait_ms) wait_ms = retry_wait > 0 ? retry_wait : 1000;
         }
         if (pairing && lan_qr_until && !hidden) {
             const int64_t qr_wait = (lan_qr_until - before_wait) / 1000;
@@ -271,24 +277,44 @@ static void screen_task(void *arg)
         xTaskNotifyWait(0, UINT32_MAX, &events, wait_ms == INT32_MAX ? portMAX_DELAY :
             pdMS_TO_TICKS(wait_ms > 10 ? wait_ms : 10));
         const bool power = events & SCREEN_EVENT_POWER_TOGGLE;
-        if (s_management && ((events & (SCREEN_EVENT_WIFI | SCREEN_EVENT_WIFI_OFF)) ||
-                (net_sync_auto_close() && esp_timer_get_time() - management_started >= 15 * US_PER_MINUTE))) {
+        /* The QR page and radio management lease are independent. BOOT exits
+         * the QR page without closing HTTP or releasing the management lease. */
+        bool resume_management_page = false;
+        if (s_management && (events & SCREEN_EVENT_WIFI_OFF)) {
             s_management_close_pending = true;
             events &= ~SCREEN_EVENT_WIFI;
-            ESP_LOGI(TAG, "收到关闭 Wi-Fi 请求，等待同步及网页任务完成");
+            ESP_LOGI(TAG, "收到显式关闭 Wi-Fi 请求，等待同步及网页任务完成");
+        } else if (s_management && (events & SCREEN_EVENT_WIFI)) {
+            web_server_note_activity();
+            if (pairing && !s_management_close_pending) {
+                resume_management_page = true;
+                events &= ~SCREEN_EVENT_WIFI;
+            }
         }
-        if (s_management && s_management_close_pending &&
+        if (pairing && (events & SCREEN_EVENT_NEXT) && !s_management_close_pending) {
+            resume_management_page = true;
+            events &= ~SCREEN_EVENT_NEXT;
+            web_server_note_activity();
+        }
+        /* Auto-close is opt-in and based on actual management inactivity. */
+        const bool auto_close_due = s_management && net_sync_auto_close() &&
+            esp_timer_get_time() - management_started >= 15 * US_PER_MINUTE &&
+            web_server_idle_ms() >= 15u * 60u * 1000u;
+        if (s_management && (s_management_close_pending || auto_close_due) &&
                 !web_server_request_active() && !web_server_screen_busy()) {
             if (events & SCREEN_EVENT_WIFI_OFF) vTaskDelay(pdMS_TO_TICKS(300));
             if (net_sync_close_management()) {
+                ESP_LOGI(TAG, "Wi-Fi management closed (%s)",
+                         s_management_close_pending ? "explicit" : "idle timeout");
                 s_management = s_management_close_pending = false;
+                resume_management_page = false;
                 if (pairing && !screen_rotation_hidden() && screen_rotation_current_mode() == SCREEN_MODE_COUNT)
                     draw_mode(page_before_management);
                 pairing = false;
                 last_switch = esp_timer_get_time();
             }
         }
-        if (pairing && !lan_qr_until && !s_management_close_pending && wifi_mgr_is_sta_up() &&
+        if (pairing && !resume_management_page && !lan_qr_until && !s_management_close_pending && wifi_mgr_is_sta_up() &&
                 (events & SCREEN_EVENT_LAN_READY) &&
                 !(events & (SCREEN_EVENT_NEXT | SCREEN_EVENT_MODE | SCREEN_EVENT_POWER_SHORTCUT |
                             SCREEN_EVENT_POWER_TOGGLE))) {
@@ -333,24 +359,44 @@ static void screen_task(void *arg)
             const unsigned local_pages = schedule.enabled & ~(1U << SCREEN_MODE_WEATHER);
             const screen_mode_t first = screen_rotation_next_mode(local_pages);
             show_mode(first == SCREEN_MODE_COUNT ? SCREEN_MODE_CALENDAR : first);
-            ESP_LOGI(TAG, "Boot page shown with Wi-Fi idle");
+            /* Always-online only when the existing auto-close setting is disabled.
+             * Never launch an unattended open provisioning AP on boot. */
+            if (!net_sync_auto_close() && wifi_mgr_has_credentials()) {
+                const esp_err_t online = net_sync_open_online();
+                s_management = true; /* online lease persists even on timeout */
+                management_started = esp_timer_get_time();
+                reconnect_at = management_started + 5 * US_PER_MINUTE;
+                ESP_LOGI(TAG, "Online standby start: %s", esp_err_to_name(online));
+            }
+            ESP_LOGI(TAG, "Boot page shown");
             last_switch = esp_timer_get_time();
         }
-        if (events & SCREEN_EVENT_WIFI) {
-            if (net_sync_open_management() == ESP_OK) {
+        if ((events & SCREEN_EVENT_WIFI) && !s_management_close_pending) {
+            const esp_err_t wifi_err = net_sync_open_management();
+            if (wifi_err == ESP_OK) {
                 s_management = true;
                 management_started = esp_timer_get_time();
-                if (wifi_mgr_is_sta_up()) net_sync_request(NET_SYNC_ALL | NET_SYNC_LINK);
                 const screen_mode_t page = screen_rotation_current_mode();
                 if (page < SCREEN_MODE_COUNT) page_before_management = page;
                 lock_idle_display();
                 lan_qr_until = 0;
-                pairing = screen_ui_show_wifi_qr(WIFI_AP_SSID, WIFI_AP_URL) == ESP_OK;
-                if (pairing && wifi_mgr_is_sta_up())
-                    xTaskNotify(s_screen_task, SCREEN_EVENT_LAN_READY, eSetBits);
+                /* Saved credentials can connect in STA-only mode; do not show
+                 * a nonexistent SoftAP QR when the LAN address is ready. */
+                if (wifi_mgr_is_sta_up()) {
+                    char url[48];
+                    pairing = wifi_mgr_service_url(url, sizeof(url)) == ESP_OK &&
+                        screen_ui_show_link_qr("Join router, then scan", url) == ESP_OK;
+                    if (pairing) lan_qr_until = esp_timer_get_time() + US_PER_MINUTE;
+                } else {
+                    pairing = screen_ui_show_wifi_qr(WIFI_AP_SSID, WIFI_AP_URL) == ESP_OK;
+                    if (pairing && wifi_mgr_is_sta_up())
+                        xTaskNotify(s_screen_task, SCREEN_EVENT_LAN_READY, eSetBits);
+                }
                 unlock_idle_display();
                 web_server_note_activity();
                 ESP_LOGI(TAG, "Temporary Wi-Fi management ready");
+            } else {
+                ESP_LOGW(TAG, "Wi-Fi management start: %s", esp_err_to_name(wifi_err));
             }
             continue;
         }
@@ -360,6 +406,13 @@ static void screen_task(void *arg)
             net_sync_request(NET_SYNC_WEATHER | NET_SYNC_MANUAL);
             last_switch = esp_timer_get_time();
             continue;
+        }
+        if (s_management && !pairing && !s_management_close_pending &&
+                wifi_mgr_has_credentials() && !wifi_mgr_is_sta_up() &&
+                esp_timer_get_time() >= reconnect_at && !net_sync_busy() &&
+                !web_server_request_active() && !web_server_screen_busy()) {
+            reconnect_at = esp_timer_get_time() + 5 * US_PER_MINUTE;
+            ESP_LOGI(TAG, "Online standby reconnect: %s", esp_err_to_name(net_sync_open_online()));
         }
         const int64_t now = esp_timer_get_time();
         if (schedule.running != previous.running || schedule.enabled != previous.enabled ||
@@ -373,7 +426,8 @@ static void screen_task(void *arg)
         const screen_mode_t requested = __atomic_exchange_n(&s_requested_mode, SCREEN_MODE_COUNT, __ATOMIC_ACQ_REL);
         const bool manual = requested < SCREEN_MODE_COUNT;
         if ((events & SCREEN_EVENT_NEXT) || manual) pairing = false;
-        if (pairing && lan_qr_until && now >= lan_qr_until && !screen_rotation_hidden()) {
+        if (!manual && (resume_management_page ||
+                (pairing && lan_qr_until && now >= lan_qr_until)) && !screen_rotation_hidden()) {
             pairing = false;
             lan_qr_until = 0;
             screen_mode_t resume = page_before_management;
@@ -384,6 +438,8 @@ static void screen_task(void *arg)
             if (resume >= SCREEN_MODE_COUNT) resume = page_before_management;
             if (resume >= SCREEN_MODE_COUNT) resume = SCREEN_MODE_CALENDAR;
             show_mode(resume);
+            web_server_note_activity();
+            ESP_LOGI(TAG, "Carousel resumed; Wi-Fi management %s", s_management ? "kept active" : "off");
             last_switch = esp_timer_get_time();
             continue;
         }
@@ -418,13 +474,6 @@ static void screen_task(void *arg)
             draw_mode(SCREEN_MODE_HISTORY);
         }
         const screen_mode_t current = screen_rotation_current_mode();
-        const bool connected = wifi_mgr_management_active() && wifi_mgr_is_sta_up();
-        if (connected != wifi_icon && !pairing && !screen_rotation_hidden() &&
-                current < SCREEN_MODE_COUNT && !web_server_screen_busy()) {
-            lock_idle_display();
-            if (screen_rotation_redraw_current() == ESP_OK) wifi_icon = connected;
-            unlock_idle_display();
-        }
         if (!pairing && !screen_rotation_hidden() && !web_server_screen_busy() &&
                 (current == SCREEN_MODE_QUOTE || current == SCREEN_MODE_HISTORY) &&
                 now >= quote_retry_at && dashboard_quote_due()) {
@@ -502,5 +551,15 @@ void app_main(void)
         xTaskNotify(s_screen_task, SCREEN_EVENT_NETWORK, eSetBits);
     }
 
-    ESP_LOGI(TAG, "Offline display ready; hold BOOT for Wi-Fi management");
+    /* Keep Wi-Fi association, let the ESP-IDF idle scheduler enter light sleep.
+     * No power rail changes; retained peripheral state is intentional. */
+    const esp_pm_config_t pm = {
+        .max_freq_mhz = 240,
+        .min_freq_mhz = 40,
+        .light_sleep_enable = false,
+    };
+    const esp_err_t pm_err = esp_pm_configure(&pm);
+    if (pm_err == ESP_OK) ESP_LOGI(TAG, "Online standby PM: DFS 40-240MHz, auto light sleep disabled (HTTP test)");
+    else ESP_LOGW(TAG, "Online standby PM unavailable: %s", esp_err_to_name(pm_err));
+    ESP_LOGI(TAG, "Display ready; hold BOOT for Wi-Fi management");
 }

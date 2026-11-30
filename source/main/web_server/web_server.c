@@ -32,6 +32,9 @@ static const char *TAG = "web";
 static TickType_t s_last_activity;
 static bool s_user_request_active;
 
+#define ASSET_CACHE_HDR "public, max-age=604800"
+#define ASSET_ETAG_HDR  "\"v2026.11.30.2-opt1\""
+
 void web_server_note_activity(void)
 {
     __atomic_store_n(&s_last_activity, xTaskGetTickCount(), __ATOMIC_RELAXED);
@@ -89,7 +92,6 @@ static void log_heap_stats(const char *event, uint32_t id)
              (unsigned)free_internal, (unsigned)largest_internal);
 }
 
-
 static esp_err_t send_json(httpd_req_t *req, const char *json);
 static void frame_job_task(void *arg);
 static const char *job_kind_name(job_kind_t kind)
@@ -134,8 +136,6 @@ static void finish_job(esp_err_t err, const screen_upload_report_t *report)
     portEXIT_CRITICAL(&s_job_lock);
 }
 
-/* Append one contract to both job polling and the asynchronous OTP result.
- * Zero hashes mean no complete successful source transmission was recorded. */
 static esp_err_t send_report_json(httpd_req_t *req, char *json, size_t capacity, int used,
                                   const screen_upload_report_t *report, const char *sequence)
 {
@@ -182,13 +182,33 @@ extern const uint8_t pipeline_js_end[]         asm("_binary_eink_pipeline_js_end
 extern const uint8_t vue_js_start[]            asm("_binary_vue_global_prod_js_gz_start");
 extern const uint8_t vue_js_end[]              asm("_binary_vue_global_prod_js_gz_end");
 
+static bool check_etag_match(httpd_req_t *req)
+{
+    char if_none_match[64] = {0};
+    if (httpd_req_get_hdr_value_str(req, "If-None-Match", if_none_match, sizeof(if_none_match)) == ESP_OK) {
+        if (strcmp(if_none_match, ASSET_ETAG_HDR) == 0) {
+            httpd_resp_set_status(req, "304 Not Modified");
+            httpd_resp_set_hdr(req, "ETag", ASSET_ETAG_HDR);
+            httpd_resp_set_hdr(req, "Cache-Control", ASSET_CACHE_HDR);
+            httpd_resp_send(req, NULL, 0);
+            return true;
+        }
+    }
+    return false;
+}
+
 static esp_err_t send_embedded(httpd_req_t *req, const uint8_t *start, const uint8_t *end,
                                const char *type, const char *cache)
 {
+    if (cache && strstr(cache, "max-age") && check_etag_match(req)) {
+        return ESP_OK;
+    }
     const size_t len = (size_t)(end - start);
     httpd_resp_set_type(req, type);
+    if (cache && strstr(cache, "max-age")) {
+        httpd_resp_set_hdr(req, "ETag", ASSET_ETAG_HDR);
+    }
     httpd_resp_set_hdr(req, "Cache-Control", cache ? cache : "no-cache");
-    /* A failed response must propagate so IDF can retire the bad session. */
     return httpd_resp_send(req, (const char *)start, len);
 }
 
@@ -209,7 +229,8 @@ extern const uint8_t weather_end[] asm("_binary_weather_js_end");
 
 static esp_err_t weather_script_get(httpd_req_t *req)
 {
-    return send_embedded(req, weather_start, weather_end, "application/javascript; charset=utf-8", "no-store");
+    return send_embedded(req, weather_start, weather_end,
+                         "application/javascript; charset=utf-8", ASSET_CACHE_HDR);
 }
 
 static esp_err_t read_json_body(httpd_req_t *req, char *body, size_t capacity)
@@ -371,9 +392,11 @@ static esp_err_t place_catalog_get(httpd_req_t *req)
 {
     extern const char catalog_start[] asm("_binary_place_catalog_gz_start");
     extern const char catalog_end[] asm("_binary_place_catalog_gz_end");
+    if (check_etag_match(req)) return ESP_OK;
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=86400");
+    httpd_resp_set_hdr(req, "ETag", ASSET_ETAG_HDR);
+    httpd_resp_set_hdr(req, "Cache-Control", ASSET_CACHE_HDR);
     return httpd_resp_send(req, catalog_start, catalog_end - catalog_start);
 }
 
@@ -381,9 +404,11 @@ static esp_err_t lunar_script(httpd_req_t *req)
 {
     extern const char lunar_script_start[] asm("_binary_lunar_web_gz_start");
     extern const char lunar_script_end[] asm("_binary_lunar_web_gz_end");
+    if (check_etag_match(req)) return ESP_OK;
     httpd_resp_set_type(req, "application/javascript; charset=utf-8");
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=86400");
+    httpd_resp_set_hdr(req, "ETag", ASSET_ETAG_HDR);
+    httpd_resp_set_hdr(req, "Cache-Control", ASSET_CACHE_HDR);
     return httpd_resp_send(req, lunar_script_start, lunar_script_end - lunar_script_start);
 }
 
@@ -605,7 +630,7 @@ static esp_err_t vue_get_handler(httpd_req_t *req)
 {
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
     return send_embedded(req, vue_js_start, vue_js_end,
-                         "application/javascript; charset=utf-8", "public, max-age=86400");
+                         "application/javascript; charset=utf-8", ASSET_CACHE_HDR);
 }
 
 extern const uint8_t app_css_start[] asm("_binary_app_css_gz_start");
@@ -618,18 +643,20 @@ extern const uint8_t worker_js_end[] asm("_binary_eink_worker_js_end");
 static esp_err_t app_css_get(httpd_req_t *req)
 {
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    return send_embedded(req, app_css_start, app_css_end, "text/css; charset=utf-8", "no-cache");
+    return send_embedded(req, app_css_start, app_css_end, "text/css; charset=utf-8", ASSET_CACHE_HDR);
 }
 
 static esp_err_t app_js_get(httpd_req_t *req)
 {
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    return send_embedded(req, app_js_start, app_js_end, "application/javascript; charset=utf-8", "no-cache");
+    return send_embedded(req, app_js_start, app_js_end,
+                         "application/javascript; charset=utf-8", ASSET_CACHE_HDR);
 }
 
 static esp_err_t worker_js_get(httpd_req_t *req)
 {
-    return send_embedded(req, worker_js_start, worker_js_end, "application/javascript; charset=utf-8", "no-cache");
+    return send_embedded(req, worker_js_start, worker_js_end,
+                         "application/javascript; charset=utf-8", ASSET_CACHE_HDR);
 }
 
 static esp_err_t sync_handler(httpd_req_t *req)
@@ -727,8 +754,10 @@ static esp_err_t palette_handler(httpd_req_t *req)
 
 static esp_err_t pipeline_get_handler(httpd_req_t *req)
 {
+    if (check_etag_match(req)) return ESP_OK;
     httpd_resp_set_type(req, "application/javascript; charset=utf-8");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "ETag", ASSET_ETAG_HDR);
+    httpd_resp_set_hdr(req, "Cache-Control", ASSET_CACHE_HDR);
     esp_err_t err = httpd_resp_send_chunk(req, (const char *)pipeline_js_start,
                                         pipeline_js_end - pipeline_js_start);
     if (err != ESP_OK) return err;
@@ -797,9 +826,6 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     if (tail < 0 || (size_t)tail >= sizeof(json) - used) return ESP_FAIL;
     return send_json(req, json);
 }
-
-
-
 
 static size_t append_charge_json(char *json, size_t capacity, size_t used)
 {
@@ -929,7 +955,6 @@ static esp_err_t wifi_connect_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-/* Validate each six-ink chunk before writing it to controller RAM. */
 static esp_err_t receive_frame_chunk(void *context, uint8_t *buffer,
                                      size_t capacity, size_t *received)
 {
@@ -1006,8 +1031,6 @@ static void frame_job_task(void *arg)
             ESP_LOGI(TAG, "frame id=%u end %s bytes=%u",
                      (unsigned)rx.id, esp_err_to_name(err), (unsigned)rx.bytes);
             log_heap_stats("frame-end", rx.id);
-            /* Publish the completed baseline before the browser receives its
-             * receipt and can immediately verify or reuse that baseline. */
             finish_job(err, &report);
             if (err == ESP_OK) {
                 char json[384];
@@ -1019,7 +1042,6 @@ static void frame_job_task(void *arg)
                 (void)send_report_json(rx.req, json, sizeof(json), used, &report, FRAME_FORMAT);
             } else {
                 httpd_resp_send_err(rx.req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));
-                /* Discard any unread body before the async request releases its socket. */
                 shutdown(httpd_req_to_sockfd(rx.req), SHUT_RDWR);
             }
             const esp_err_t complete = httpd_req_async_handler_complete(rx.req);
@@ -1305,7 +1327,6 @@ static esp_err_t frame_post_handler(httpd_req_t *req)
     ESP_LOGI(TAG, "frame id=%u format=%s quality=%s bytes=%u",
              (unsigned)rx.id, format, quality, (unsigned)req->content_len);
     log_heap_stats("frame-start", rx.id);
-    /* The worker owns first byte through POF and response; HTTP stays available. */
     xTaskNotifyGive(s_job_task);
     return ESP_OK;
 }
@@ -1389,7 +1410,7 @@ esp_err_t web_server_start(void)
     config.stack_size = 12288;
     config.max_open_sockets = 7;
     config.recv_wait_timeout = 5;
-    config.send_wait_timeout = 8;
+    config.send_wait_timeout = 6;
     config.lru_purge_enable = true;
 
     esp_log_level_set("httpd_txrx", ESP_LOG_ERROR);

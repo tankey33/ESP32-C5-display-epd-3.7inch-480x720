@@ -82,6 +82,18 @@ esp_err_t net_sync_open_management(void)
     return err;
 }
 
+esp_err_t net_sync_open_online(void)
+{
+    xSemaphoreTake(s_radio, portMAX_DELAY);
+    if (!s_management) {
+        wifi_mgr_acquire(WIFI_LEASE_MANAGEMENT);
+        s_management = true;
+    }
+    const esp_err_t err = wifi_mgr_online_connect(8000);
+    xSemaphoreGive(s_radio);
+    return err;
+}
+
 bool net_sync_close_management(void)
 {
     xSemaphoreTake(s_radio, portMAX_DELAY);
