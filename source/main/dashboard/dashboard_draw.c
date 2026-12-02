@@ -4,7 +4,7 @@
 #include "dashboard.h"
 #include "page_data.h"
 #include "axp2101.h"
-#include "glyphs.h"
+#include "native_font.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -18,7 +18,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-typedef enum { RECT, CIRCLE, GLYPH, NATIVE_GLYPH, BITMAP, DASH } shape_t;
+typedef enum { RECT, CIRCLE, NATIVE_GLYPH, BITMAP, DASH } shape_t;
 typedef struct {
     shape_t shape;
     int x, y, w, h, scale;
@@ -27,7 +27,7 @@ typedef struct {
 } draw_op_t;
 
 /* Render the display a column at a time to avoid a 172800-byte framebuffer. */
-static draw_op_t s_ops[512];
+static draw_op_t s_ops[320];
 static size_t s_count;
 static size_t s_sent;
 static unsigned s_rotation;
@@ -40,6 +40,7 @@ static const char *const weekdays[] = {"周日", "周一", "周二", "周三", "
 static void add(draw_op_t op)
 {
     if (s_count < sizeof(s_ops) / sizeof(s_ops[0])) s_ops[s_count++] = op;
+    else if (s_count == sizeof(s_ops) / sizeof(s_ops[0])) ESP_LOGW("dashboard", "绘制命令达到上限");
 }
 
 static void rect(int x, int y, int w, int h, uint8_t color)
@@ -55,93 +56,49 @@ static void circle(int x, int y, int r, uint8_t color)
 
 static unsigned next_code(const char **input)
 {
-    const unsigned char *p = (const unsigned char *)*input;
-    unsigned result = *p++;
-    if (result >= 0xC2 && result <= 0xDF && (p[0] & 0xC0) == 0x80) {
-        result = ((result & 31) << 6) | (*p++ & 63);
-    } else if ((result & 0xF0) == 0xE0 && (p[0] & 0xC0) == 0x80 && (p[1] & 0xC0) == 0x80) {
-        result = ((result & 15) << 12) | ((p[0] & 63) << 6) | (p[1] & 63);
-        p += 2;
-        if (result < 0x800) result = 0xFFFD;
-    } else if (result >= 128) {
-        result = 0xFFFD;
-    }
-    *input = (const char *)p;
-    return result;
+    const unsigned char *p=(const unsigned char *)*input;
+    unsigned result=*p++;
+    if(result>=0xc2&&result<=0xdf&&(p[0]&0xc0)==0x80){result=((result&31)<<6)|(*p++&63);}
+    else if(result>=0xe0&&result<=0xef&&p[0]&&(p[0]&0xc0)==0x80&&p[1]&&(p[1]&0xc0)==0x80){
+        result=((result&15)<<12)|((p[0]&63)<<6)|(p[1]&63);p+=2;
+        if(result<0x800||(result>=0xd800&&result<=0xdfff))result=0xfffd;
+    }else if(result>=0xf0&&result<=0xf4&&p[0]&&(p[0]&0xc0)==0x80&&p[1]&&(p[1]&0xc0)==0x80&&p[2]&&(p[2]&0xc0)==0x80){
+        result=((result&7)<<18)|((p[0]&63)<<12)|((p[1]&63)<<6)|(p[2]&63);p+=3;
+        if(result<0x10000||result>0x10ffff)result=0xfffd;
+    }else if(result>=128)result=0xfffd;
+    *input=(const char *)p;return result;
 }
 
-typedef struct { uint16_t code; uint16_t row[16]; } quote_glyph_t;
-extern const quote_glyph_t quote_font_start[] asm("_binary_quote_font_bin_start");
-extern const uint8_t quote_font_end[] asm("_binary_quote_font_bin_end");
-
-typedef struct {
-    uint32_t key;
-    uint8_t width, height, stride;
-    const uint8_t *bits;
-} native_glyph_t;
-#include "native_glyphs.h"
-
-static const native_glyph_t *native_glyph(unsigned code, int scale)
+/* 所有文字使用原生尺寸字形；不对 16 像素旧点阵做整数放大。 */
+typedef enum { FONT_SMALL=1, FONT_BODY=2, FONT_TITLE=3, FONT_VALUE=4, FONT_YEAR=5, FONT_HERO=7, FONT_DATE=8 } font_style_t;
+static int glyph_advance(unsigned code, int style)
 {
-    const unsigned key = scale * 65536u + code;
-    size_t lo = 0, hi = sizeof(native_glyphs) / sizeof(native_glyphs[0]);
-    while (lo < hi) {
-        const size_t mid = lo + (hi - lo) / 2;
-        if (native_glyphs[mid].key == key) return &native_glyphs[mid];
-        if (native_glyphs[mid].key < key) lo = mid + 1;
-        else hi = mid;
-    }
-    return NULL;
+    return hlf_advance(code, hlf_size_for_style(style));
 }
-
-static int glyph_advance(unsigned code, int scale)
-{
-    const native_glyph_t *known = native_glyph(code, scale);
-    return known ? known->width : (code < 128 ? 10 : 17) * scale;
-}
-
-static const uint16_t *find_glyph(unsigned code)
-{
-    for (size_t i = 0; i < sizeof(glyphs) / sizeof(glyphs[0]); ++i) {
-        if (glyphs[i].code == code) return glyphs[i].row;
-    }
-    size_t low = 0;
-    size_t high = (quote_font_end - (const uint8_t *)quote_font_start) / sizeof(quote_glyph_t);
-    while (low < high) {
-        const size_t mid = low + (high - low) / 2;
-        const quote_glyph_t *glyph = &quote_font_start[mid];
-        if (glyph->code == code) return glyph->row;
-        if (glyph->code < code) low = mid + 1;
-        else high = mid;
-    }
-    return NULL;
-}
-
 static int text_width(const char *value)
 {
-    int width = 0;
-    while (*value) width += next_code(&value) < 128 ? 10 : 17;
+    int width=0;
+    while(*value) width+=glyph_advance(next_code(&value),FONT_SMALL);
     return width;
 }
-
-static void text(int x, int y, const char *value, int scale, uint8_t color)
+static void text(int x,int y,const char *value,int style,uint8_t color)
 {
-    while (*value) {
-        unsigned code = next_code(&value);
-        const int advance = glyph_advance(code, scale);
-        const native_glyph_t *native = native_glyph(code, scale);
-        if (native) {
-            add((draw_op_t){.shape = NATIVE_GLYPH, .x = x, .y = y, .w = native->width,
-                .h = native->height, .scale = native->stride, .color = color, .bits = native->bits});
-            x += advance;
-            continue;
+    const unsigned size=hlf_size_for_style(style);
+    const int baseline=y+(int)(size*84+50)/100;
+    while(*value){
+        unsigned code=next_code(&value);
+        hlf_glyph_t g;
+        const int advance=glyph_advance(code,style);
+        if(hlf_lookup(code,size,&g)){
+            if(g.width&&g.height) add((draw_op_t){.shape=NATIVE_GLYPH,.x=x+g.bearing_x,.y=baseline-g.bearing_y,
+                .w=g.width,.h=g.height,.scale=g.stride,.color=color,.bits=g.bits});
+        }else{
+            static unsigned last_missing;
+            if(last_missing!=code){ESP_LOGW("dashboard","缺字 U+%04X",code);last_missing=code;}
+            if(hlf_lookup(0x25a1,size,&g)) add((draw_op_t){.shape=NATIVE_GLYPH,.x=x+g.bearing_x,.y=baseline-g.bearing_y,
+                .w=g.width,.h=g.height,.scale=g.stride,.color=color,.bits=g.bits});
         }
-        const uint16_t *rows = find_glyph(code);
-        if (rows) {
-            add((draw_op_t){.shape = GLYPH, .x = x, .y = y, .w = 16 * scale,
-                .h = 16 * scale, .scale = scale, .color = color, .bits = rows});
-        }
-        x += advance;
+        x+=advance;
     }
 }
 
@@ -149,7 +106,7 @@ static void text(int x, int y, const char *value, int scale, uint8_t color)
 
 static void legacy_center(int x, int y, const char *value, int scale, uint8_t color)
 {
-    aligned(x, y + 8 * scale, value, scale, color, ALIGN_CENTER, false);
+    aligned(x, y + (int)hlf_size_for_style(scale) / 2, value, scale, color, ALIGN_CENTER, false);
 }
 
 static int month_length(int year, int month)
@@ -167,11 +124,12 @@ static void calendar_layout(void)
         return;
     }
     char date[40], clock[16];
-    strftime(date, sizeof(date), "%Y-%m-%d", &now);
+    strftime(date, sizeof(date), "%Y-%m", &now);
     strftime(clock, sizeof(clock), "%H:%M", &now);
     header(date, INK_STRUCTURE, clock, INK_TEXT);
     snprintf(date, sizeof(date), "%02d", now.tm_mday);
     legacy_center(240, 125, date, 8, INK_TEXT);
+    /* 大日号与月历中的当天高亮是同一信息的导航指示，保留月历语义；周几仅在大日号下显示。 */
     legacy_center(240, 249, weekdays[now.tm_wday], 2, INK_TEXT);
     rect(PAGE_LEFT, 304, PAGE_WIDTH, 2, INK_STRUCTURE);
 
@@ -211,6 +169,7 @@ static const char *const quotes[][QUOTE_FIELDS] = {
 #define QUOTE_LINE_BYTES 512
 static SemaphoreHandle_t s_quote_lock;
 static char s_quote_preview[QUOTE_LINE_BYTES];
+static long s_quote_size=-1;
 
 void dashboard_quote_init(void)
 {
@@ -244,7 +203,7 @@ static bool quote_text_valid(const char *value)
     int width = 0;
     for (const char *p = value; *p;) {
         const unsigned code = next_code(&p);
-        if (!native_glyph(code, 1) && !find_glyph(code)) return false;
+        if (code == 0xFFFD) return false;
         width += code < 128 ? 10 : 17;
     }
     return width > 0 && width <= 434;
@@ -349,7 +308,7 @@ esp_err_t dashboard_quote_import(char *content, unsigned *bad_row)
         else if (rename(QUOTE_TEMP, QUOTE_FILE) != 0) {
             rename(QUOTE_BACKUP, QUOTE_FILE);
             err = ESP_FAIL;
-        } else remove(QUOTE_BACKUP);
+        } else {remove(QUOTE_BACKUP);s_quote_size=-1;}
     }
     remove(QUOTE_TEMP);
 unlock:
@@ -372,101 +331,116 @@ esp_err_t dashboard_quote_preview(const char *content)
     return ESP_OK;
 }
 
-static quote_picker_t quote_state;
+typedef struct { quote_picker_t picker; char today[QUOTE_LINE_BYTES]; } quote_record_t;
+static quote_record_t quote_record;
+#define quote_state (quote_record.picker)
 static bool quote_state_loaded;
+static uint32_t s_quote_ids[QUOTE_PICK_MAX];
+static long s_quote_offsets[QUOTE_PICK_MAX];
+static size_t s_quote_count;
+static time_t s_quote_mtime;
+static bool s_quote_truncated;
 
 static void quote_load_state(void)
 {
-    if (quote_state_loaded) return;
-    nvs_handle_t handle;
-    if (nvs_open("quotes", NVS_READONLY, &handle) == ESP_OK) {
-        size_t size = sizeof(quote_state);
-        if (nvs_get_blob(handle, "state_v1", &quote_state, &size) != ESP_OK ||
-                size != sizeof(quote_state) || quote_state.magic != 0x51504b31 ||
-                quote_state.count > QUOTE_PICK_MAX || quote_state.mode > 1)
-            memset(&quote_state, 0, sizeof(quote_state));
-        nvs_close(handle);
+    if(quote_state_loaded)return;
+    nvs_handle_t h;
+    if(nvs_open("quotes",NVS_READONLY,&h)==ESP_OK){
+        size_t size=sizeof(quote_record);
+        if(nvs_get_blob(h,"state_v2",&quote_record,&size)!=ESP_OK||size!=sizeof(quote_record)||
+            quote_state.magic!=QUOTE_PICK_MAGIC||quote_state.count>QUOTE_PICK_MAX||quote_state.pos>quote_state.count||quote_state.mode>1){
+            memset(&quote_record,0,sizeof(quote_record));
+            /* 迁移旧版模式、最后日期和历史；旧版没有今日快照或待用顺序。 */
+            struct {uint32_t magic,mode,day,last,recent[6],used[QUOTE_PICK_MAX],count;} old;
+            size=sizeof(old);
+            if(nvs_get_blob(h,"state_v1",&old,&size)==ESP_OK&&size==sizeof(old)&&old.magic==0x51504b31&&old.mode<=1&&old.count<=QUOTE_PICK_MAX){
+                quote_state.mode=old.mode;quote_state.day=old.day;quote_state.last=old.last;
+                memcpy(quote_state.recent,old.recent,sizeof(old.recent));
+                memcpy(quote_state.order,old.used,old.count*sizeof(uint32_t));quote_state.count=quote_state.pos=old.count;
+            }
+        }
+        nvs_close(h);
     }
-    quote_state.magic = 0x51504b31;
-    quote_state_loaded = true;
+    quote_record.today[sizeof(quote_record.today)-1]=0;
+    quote_state.magic=QUOTE_PICK_MAGIC;quote_state_loaded=true;
 }
-
 static esp_err_t quote_save_state(void)
 {
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open("quotes", NVS_READWRITE, &handle);
-    if (err != ESP_OK) return err;
-    err = nvs_set_blob(handle, "state_v1", &quote_state, sizeof(quote_state));
-    if (err == ESP_OK) err = nvs_commit(handle);
-    nvs_close(handle);
+    nvs_handle_t h;esp_err_t err=nvs_open("quotes",NVS_READWRITE,&h);
+    if(err!=ESP_OK)return err;
+    /* NVS blob 自带 CRC，整条记录一次提交。 */
+    err=nvs_set_blob(h,"state_v2",&quote_record,sizeof(quote_record));
+    if(err==ESP_OK)err=nvs_commit(h);
+    nvs_close(h);
     return err;
 }
-
-esp_err_t dashboard_quote_settings(int action, unsigned *mode, unsigned *used)
-{
-    if (!s_quote_lock) return ESP_ERR_INVALID_STATE;
-    xSemaphoreTake(s_quote_lock, portMAX_DELAY);
-    quote_load_state();
-    esp_err_t err = ESP_OK;
-    if (action >= 0) {
-        quote_picker_t previous = quote_state;
-        quote_state.count = 0;
-        if (action < 2) quote_state.mode = action;
-        err = quote_save_state();
-        if (err != ESP_OK) quote_state = previous;
-    }
-    *mode = quote_state.mode;
-    *used = quote_state.count;
-    xSemaphoreGive(s_quote_lock);
-    return err;
-}
-
 static uint32_t quote_hash(const char *value)
 {
-    uint32_t hash = 2166136261u;
-    while (*value) hash = (hash ^ (unsigned char)*value++) * 16777619u;
-    return hash ? hash : 1;
+    uint32_t hash=2166136261u;while(*value)hash=(hash^(unsigned char)*value++)*16777619u;return hash?hash:1;
 }
-
-static bool sd_quote(size_t day, char *line, const char **fields)
+static void format_quote(char *line,size_t size,const char *const *q)
 {
-    if (!tf_card_is_mounted()) return false;
-    FILE *file = fopen(QUOTE_FILE, "r");
-    if (!file) return false;
-    static uint32_t ids[QUOTE_PICK_MAX];
-    static long offsets[QUOTE_PICK_MAX];
-    size_t count = 0;
-    while (count < QUOTE_PICK_MAX) {
-        long offset = ftell(file);
-        if (offset < 0 || !fgets(line, QUOTE_LINE_BYTES, file)) break;
-        size_t end = strcspn(line, "\r\n");
-        if (!line[end] && !feof(file)) {
-            int byte;
-            while ((byte = fgetc(file)) != '\n' && byte != EOF) {}
-            continue;
-        }
-        line[end] = 0;
-        uint32_t id = quote_hash(line);
-        if (!parse_quote(line, fields)) continue;
-        size_t i = 0;
-        while (i < count && ids[i] != id) ++i;
-        if (i != count) continue;
-        offsets[count] = offset;
-        ids[count++] = id;
+    snprintf(line,size,"%s\t%s\t%s\t%s\t%s",q[0],q[1],q[2],q[3],q[4]);
+}
+/* 只在文件变化时扫描一次，后续按哈希索引定位；调用者持有 s_quote_lock。 */
+static void index_quotes(void)
+{
+    struct stat info;
+    if(!tf_card_is_mounted()||stat(QUOTE_FILE,&info)!=0){s_quote_count=0;s_quote_size=-1;s_quote_truncated=false;return;}
+    if(s_quote_size==info.st_size&&s_quote_mtime==info.st_mtime)return;
+    s_quote_count=0;s_quote_truncated=false;
+    FILE *file=fopen(QUOTE_FILE,"r");if(!file)return;
+    char line[QUOTE_LINE_BYTES];const char *fields[QUOTE_FIELDS];
+    while(1){
+        long offset=ftell(file);if(offset<0||!fgets(line,sizeof(line),file))break;
+        size_t end=strcspn(line,"\r\n");
+        if(!line[end]&&!feof(file)){int byte;while((byte=fgetc(file))!='\n'&&byte!=EOF){}continue;}
+        line[end]=0;uint32_t id=quote_hash(line);if(!parse_quote(line,fields))continue;
+        size_t i=0;while(i<s_quote_count&&s_quote_ids[i]!=id)++i;if(i!=s_quote_count)continue;
+        if(s_quote_count==QUOTE_PICK_MAX){s_quote_truncated=true;break;}
+        s_quote_offsets[s_quote_count]=offset;s_quote_ids[s_quote_count++]=id;
     }
+    fclose(file);s_quote_size=info.st_size;s_quote_mtime=info.st_mtime;
+}
+static bool select_quote(unsigned day,char *line,const char **fields)
+{
     quote_load_state();
-    const uint32_t before = quote_state.day;
-    const uint32_t selected = quote_pick(&quote_state, ids, count, day, esp_random());
-    if (before != quote_state.day && quote_save_state() != ESP_OK)
-        ESP_LOGW("dashboard", "日签进度保存失败");
-    size_t i = 0;
-    while (i < count && ids[i] != selected) ++i;
-    bool found = i < count && fseek(file, offsets[i], SEEK_SET) == 0 &&
-        fgets(line, QUOTE_LINE_BYTES, file);
-    fclose(file);
-    if (!found) return false;
-    line[strcspn(line, "\r\n")] = 0;
-    return parse_quote(line, fields);
+    if((!day||(quote_state.day&&day<=quote_state.day))&&quote_record.today[0]){
+        strcpy(line,quote_record.today);return parse_quote(line,fields);
+    }
+    index_quotes();
+    uint32_t backup[sizeof(quotes)/sizeof(quotes[0])];
+    size_t n=s_quote_count;const uint32_t *ids=s_quote_ids;
+    if(!n){n=sizeof(backup)/sizeof(backup[0]);ids=backup;for(size_t i=0;i<n;++i){format_quote(line,QUOTE_LINE_BYTES,quotes[i]);backup[i]=quote_hash(line);}}
+    quote_picker_t previous=quote_state;
+    uint32_t selected=quote_pick(&quote_state,ids,n,day,esp_random());
+    size_t i=0;while(i<n&&ids[i]!=selected)++i;
+    if(i==n){quote_state=previous;return false;}
+    if(s_quote_count){
+        FILE *file=fopen(QUOTE_FILE,"r");if(!file){quote_state=previous;return false;}
+        bool ok=fseek(file,s_quote_offsets[i],SEEK_SET)==0&&fgets(line,QUOTE_LINE_BYTES,file);
+        fclose(file);if(!ok){quote_state=previous;return false;}line[strcspn(line,"\r\n")]=0;
+    }else format_quote(line,QUOTE_LINE_BYTES,quotes[i]);
+    if(day && (quote_state.day!=previous.day || !quote_record.today[0])){
+        char prior[QUOTE_LINE_BYTES];strcpy(prior,quote_record.today);
+        strcpy(quote_record.today,line);
+        if(quote_save_state()!=ESP_OK){quote_state=previous;strcpy(quote_record.today,prior);ESP_LOGW("dashboard","日签进度保存失败");return false;}
+    }
+    return parse_quote(line,fields);
+}
+esp_err_t dashboard_quote_settings(int action,unsigned *mode,unsigned *used,unsigned *total,char *today,size_t capacity,bool *truncated)
+{
+    if(!s_quote_lock||action < -1||action>2)return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_quote_lock,portMAX_DELAY);quote_load_state();index_quotes();esp_err_t err=ESP_OK;
+    if(action>=0&&(action==2||(unsigned)action!=quote_state.mode)){
+        quote_picker_t previous=quote_state;quote_state.count=quote_state.pos=quote_state.signature=0;
+        if(action<2)quote_state.mode=action;
+        err=quote_save_state();
+        if(err!=ESP_OK)quote_state=previous;
+    }
+    *mode=quote_state.mode;*used=quote_state.pos;*total=s_quote_count?s_quote_count:sizeof(quotes)/sizeof(quotes[0]);
+    *truncated=s_quote_truncated;snprintf(today,capacity,"%s",quote_record.today);
+    xSemaphoreGive(s_quote_lock);return err;
 }
 
 static int quote_day(struct tm *local)
@@ -492,7 +466,10 @@ static void clipped_text(int x, int y, const char *value, int scale, int width, 
     const char *p = value, *end = value;
     int fit = 0;
     for (const char *scan = value; *scan;) fit += glyph_advance(next_code(&scan), scale);
-    if (fit > width && scale > 1) --scale;
+    while (fit > width && scale > 1) {
+        --scale; fit=0;
+        for (const char *scan=value;*scan;) fit+=glyph_advance(next_code(&scan),scale);
+    }
     int used = 0;
     while (*p) {
         const int advance = glyph_advance(next_code(&p), scale);
@@ -520,12 +497,13 @@ static void clipped_text(int x, int y, const char *value, int scale, int width, 
 static void quote_layout(const struct tm *local, int day)
 {
     char meta[32] = "";
-    if (day >= 0) snprintf(meta, sizeof(meta), "%02d/%02d %s", local->tm_mon + 1, local->tm_mday, weekdays[local->tm_wday]);
+    if (day >= 0) snprintf(meta, sizeof(meta), "%04d-%02d", local->tm_year+1900, local->tm_mon + 1);
     header("日历日签", INK_ALERT, meta, INK_TEXT);
     if (day >= 0) {
         char date[32];
         strftime(date, sizeof(date), "%d", local);
-        legacy_center(240, 130, date, 10, INK_TEXT);
+        legacy_center(240, 106, date, 10, INK_TEXT);
+        aligned(PAGE_CENTER,268,weekdays[local->tm_wday],1,INK_TEXT,ALIGN_CENTER,false);
         page_lunar_t lunar;
         if (page_lunar_get(local, &lunar)) {
             snprintf(date, sizeof(date), "%s", lunar.term);
@@ -536,7 +514,7 @@ static void quote_layout(const struct tm *local, int day)
             clipped_text(76, 412, lunar.yi, 1, PAGE_RIGHT - 76, INK_TEXT, ALIGN_LEFT);
             aligned(PAGE_LEFT, 456, "忌", 2, INK_ALERT, ALIGN_LEFT, false);
             clipped_text(76, 456, lunar.ji, 1, PAGE_RIGHT - 76, INK_TEXT, ALIGN_LEFT);
-        } else legacy_center(240, 318, "SD 卡暂无本年农历", 1, INK_ALERT);
+        } else legacy_center(240, 318, "暂无农历", 1, INK_ALERT);
     } else legacy_center(240, 252, "等待时间同步", 2, INK_STRUCTURE);
     rect(PAGE_LEFT, 488, PAGE_WIDTH, 2, INK_STRUCTURE);
     const size_t date_index = day < 0 ? 0 : (size_t)day;
@@ -550,17 +528,10 @@ static void quote_layout(const struct tm *local, int day)
             if (parse_quote(strcpy(saved, s_quote_preview), fields)) entry = fields;
             s_quote_preview[0] = 0;
             ESP_LOGI("dashboard", "Selected quote displayed");
-        } else if (sd_quote(day < 0 ? 0 : date_index, saved, fields)) entry = fields;
+        } else if(select_quote(day<0?0:date_index,saved,fields))entry=fields;
         else {
-            uint32_t ids[sizeof(quotes) / sizeof(quotes[0])];
-            for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); ++i) ids[i] = quote_hash(quotes[i][0]);
-            quote_load_state();
-            const uint32_t before = quote_state.day;
-            const uint32_t selected = quote_pick(&quote_state, ids, sizeof(ids) / sizeof(ids[0]),
-                day < 0 ? 0 : date_index, esp_random());
-            if (before != quote_state.day) (void)quote_save_state();
-            for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); ++i)
-                if (ids[i] == selected) { entry = quotes[i]; break; }
+            static const char *const unavailable[QUOTE_FIELDS]={"今日暂无可用摘句","请检查句库或状态","","",""};
+            entry=unavailable;
         }
         xSemaphoreGive(s_quote_lock);
     }
@@ -575,13 +546,13 @@ static void quote_layout(const struct tm *local, int day)
     clipped_text(PAGE_CENTER, 648, entry[QUOTE_AUTHOR], 1, PAGE_WIDTH, INK_TEXT, ALIGN_CENTER);
 }
 
-static uint8_t s_todo_bitmap[TODO_MAX_ITEMS * TODO_ROW_BYTES];
+static char s_todo_labels[TODO_MAX_ITEMS][TODO_LABEL_BYTES];
 
 static void todo_layout(void)
 {
     unsigned count = 0, done = 0, zoom = 100;
     char due[TODO_MAX_ITEMS][TODO_DUE_BYTES] = {0};
-    const esp_err_t err = dashboard_todo_render_data(s_todo_bitmap, &count, &done, &zoom, due);
+    const esp_err_t err = dashboard_todo_render_data(NULL, &count, &done, &zoom, due, s_todo_labels);
     unsigned completed = 0;
     for (unsigned i = 0; i < count; ++i) completed += (done >> i) & 1U;
     char progress[24];
@@ -611,15 +582,9 @@ static void todo_layout(void)
             for (int j = 0; j < 6; ++j) rect(40 + j, y + 31 + j, 3, 3, INK_PAPER);
             for (int j = 0; j < 12; ++j) rect(45 + j, y + 36 - j, 3, 3, INK_PAPER);
         } else rect(37, y + 21, 22, 22, INK_PAPER);
-        const int text_height = TODO_TEXT_HEIGHT * zoom / 100;
-        const int text_width = TODO_TEXT_WIDTH * zoom / 100;
-        const int row_width = due[i][0] ? 240 : PAGE_RIGHT - 80;
-        draw_op_t row = {.shape = BITMAP, .x = 80,
-            .w = text_width < row_width ? text_width : row_width, .h = text_height, .scale = zoom,
-            .color = checked ? INK_POSITIVE : INK_TEXT, .bits = s_todo_bitmap + i * TODO_ROW_BYTES};
-        const ink_box_t bounds = ink_bounds(&row);
-        row.y = y + 32 - (bounds.top + bounds.bottom) / 2;
-        add(row);
+        const int row_width = due[i][0] ? 218 : PAGE_RIGHT - 80;
+        clipped_text(80, y + 32, s_todo_labels[i], zoom==150?3:zoom==125?2:1,
+                     row_width, checked ? INK_POSITIVE : INK_TEXT, ALIGN_LEFT);
         if (due[i][0]) {
             char deadline[14];
             snprintf(deadline, sizeof(deadline), "%.2s/%.2s %.5s", due[i] + 5, due[i] + 8, due[i] + 11);
@@ -646,112 +611,124 @@ static const char *weather_label(int code)
 
 static void weather_icon(int x, int y, int r, int code)
 {
-    if (code == WEATHER_MISSING) {
+    if (code < 0) {
         rect(x - r / 3, y, r * 2 / 3, 2, INK_STRUCTURE);
         return;
     }
     if (code == 0) {
-        circle(x, y, r * 3 / 5, INK_SUN);
+        circle(x, y, r * 3 / 5, INK_TEXT);
+        circle(x, y, r * 3 / 5 - 2, INK_SUN);
         const int t = r / 8 + 1, d = r * 3 / 4;
         rect(x - t / 2, y - r, t, r - d, INK_SUN);
         rect(x - t / 2, y + d, t, r - d, INK_SUN);
         rect(x - r, y - t / 2, r - d, t, INK_SUN);
         rect(x + d, y - t / 2, r - d, t, INK_SUN);
+    } else if(code==45||code==48){
+        for(int i=-1;i<=1;++i)rect(x-r*4/5,y+i*r/3,r*8/5,r/8+1,INK_STRUCTURE);
     } else {
-        circle(x - r / 2, y, r / 3, INK_STRUCTURE);
-        circle(x, y - r / 4, r / 2, INK_STRUCTURE);
-        circle(x + r / 2, y, r / 3, INK_STRUCTURE);
-        rect(x - r / 2, y, r, r / 3, INK_STRUCTURE);
-        if (code >= 51) {
-            for (int i = -1; i <= 1; ++i) {
-                rect(x + i * (r / 2), y + r / 2, r / 8 + 1, r / 5 + 1, INK_STRUCTURE);
-            }
-        }
+        /* 图形区分多云、阴、降雨、降雪、雷雨，默认不再依赖重复文字。 */
+        if(code==1||code==2){circle(x+r/3,y-r/3,r/2,INK_TEXT);circle(x+r/3,y-r/3,r/2-2,INK_SUN);}
+        circle(x-r/2,y,r/3,INK_STRUCTURE);circle(x,y-r/4,r/2,INK_STRUCTURE);
+        circle(x+r/2,y,r/3,INK_STRUCTURE);rect(x-r/2,y,r,r/3,INK_STRUCTURE);
+        if(code>=95){for(int i=0;i<r/2;++i)rect(x+r/8-i/2,y+r/3+i,r/5+1,1,INK_SUN);}
+        else if((code>=71&&code<=77)||code==85||code==86){
+            for(int i=-1;i<=1;++i){int xx=x+i*r/2, yy=y+3*r/5;rect(xx-3,yy,7,2,INK_STRUCTURE);rect(xx,yy-3,2,7,INK_STRUCTURE);}
+        }else if(code>=51){for(int i=-1;i<=1;++i)rect(x+i*r/2,y+r/2,r/8+1,r/5+1,INK_STRUCTURE);}
     }
 }
 
 static void reading(char *out, size_t size, int value, const char *suffix)
 {
-    if (value == WEATHER_MISSING) snprintf(out, size, "-");
+    if (value == WEATHER_MISSING) snprintf(out, size, "--");
     else snprintf(out, size, "%d%s", value, suffix);
 }
 
+/* 统一统计组件：数字和单位按实际墨迹底线对齐。胶囊独占下一行，避免三位 AQI 撞列。 */
+static const char *aqi_grade(int n)
+{
+    /* US AQI / 中国 AQI 同为 50/100/150/200/300 分段；中文短标签仅作近似展示，标准不同，不混用浓度阈值。 */
+    return n<=50?"优":n<=100?"良":n<=150?"轻度":n<=200?"中度":n<=300?"重度":"严重";
+}
+static void metric(int x,const char *label,int value,const char *unit,bool aqi)
+{
+    char number[16];reading(number,sizeof(number),value,"");
+    slot_text(x,388,label,2,INK_STRUCTURE,ALIGN_CENTER,false,x-69,365,x+69,410);
+    const size_t first=s_count;
+    ink_box_t n=aligned(0,438,number,2,INK_TEXT,ALIGN_LEFT,true);
+    ink_box_t u=n;
+    if(value!=WEATHER_MISSING && unit[0]) u=aligned(n.right+(unit[0]=='%'?1:4),438,unit,1,INK_TEXT,ALIGN_LEFT,true);
+    int dx=x-(n.left+u.right)/2;
+    for(size_t i=first;i<s_count;++i)s_ops[i].x+=dx;
+    if(n.left+dx<x-69||u.right+dx>x+69) s_count=first;
+    if(aqi && value>=0){
+        const char *grade=aqi_grade(value);const uint8_t color=value<=100?INK_POSITIVE:value<=150?INK_SUN:INK_ALERT;
+        /* 24 px 高圆角色块，白色反白；黑白模式仍保持可读。 */
+        rect(x-24,451,48,26,color);circle(x-24,464,13,color);circle(x+24,464,13,color);
+        slot_text(x,464,grade,1,color==INK_SUN&&!s_mono?INK_TEXT:INK_PAPER,ALIGN_CENTER,false,x-35,451,x+35,478);
+    }
+}
 static void weather_layout(void)
 {
     const weather_data_t *w = dashboard_weather_data();
-    struct tm local;
-    const bool clock_valid = dashboard_local_time(&local);
-    char line[64], a[14], b[14], clock[16] = "", cache[32] = "";
-    if (clock_valid) strftime(clock, sizeof(clock), "%H:%M", &local);
-    if (!dashboard_weather_ready()) {
-        header("天气时钟", INK_STRUCTURE, clock, INK_TEXT);
-        empty_state("天气数据未更新", "等待联网更新");
-        return;
+    struct tm local={0};
+    const bool clock_valid=dashboard_local_time(&local);
+    char line[64],a[14],b[14],clock[16]="";
+    if(clock_valid)strftime(clock,sizeof(clock),"%H:%M",&local);
+    if(!dashboard_weather_ready()){
+        header("天气时钟",INK_STRUCTURE,clock,INK_TEXT);
+        empty_state("天气数据未更新","等待联网更新");return;
     }
-    const uint8_t *name = dashboard_weather_name();
-    if (name) {
-        draw_op_t op = {.shape = BITMAP, .w = WEATHER_NAME_WIDTH,
-            .h = WEATHER_NAME_HEIGHT, .color = INK_TEXT, .bits = name};
-        const ink_box_t box = ink_bounds(&op);
-        op.x = 44 - box.left;
-        op.y = HEADER_CENTER - (box.top + box.bottom) / 2;
-        add(op);
-        rect(PAGE_LEFT, op.y + box.top, 5, box.bottom - box.top, INK_STRUCTURE);
-    } else {
-        const ink_box_t box = aligned(44, HEADER_CENTER, "扬州", 2, INK_TEXT, ALIGN_LEFT, false);
-        rect(PAGE_LEFT, box.top, 5, box.bottom - box.top, INK_STRUCTURE);
+    const uint8_t *name=dashboard_weather_name();
+    if(name){
+        draw_op_t op={.shape=BITMAP,.w=WEATHER_NAME_WIDTH,.h=WEATHER_NAME_HEIGHT,.color=INK_TEXT,.bits=name};
+        const ink_box_t box=ink_bounds(&op);op.x=44-box.left;op.y=HEADER_CENTER-(box.top+box.bottom)/2;
+        if(box.right>box.left){add(op);rect(PAGE_LEFT,op.y+box.top,5,box.bottom-box.top,INK_STRUCTURE);}
+        else {ink_box_t t=aligned(44,HEADER_CENTER,"天气",2,INK_TEXT,ALIGN_LEFT,false);rect(PAGE_LEFT,t.top,5,t.bottom-t.top,INK_STRUCTURE);}
+    }else{ink_box_t t=aligned(44,HEADER_CENTER,"扬州",2,INK_TEXT,ALIGN_LEFT,false);rect(PAGE_LEFT,t.top,5,t.bottom-t.top,INK_STRUCTURE);}
+    battery_slot();
+    slot_text(PAGE_LEFT,100,clock,2,INK_TEXT,ALIGN_LEFT,false,28,82,168,116);
+    unsigned weekday=(unsigned)w->weekday%7;
+    if(clock_valid)snprintf(line,sizeof(line),"%04d-%02d-%02d %s",local.tm_year+1900,local.tm_mon+1,local.tm_mday,weekdays[(unsigned)local.tm_wday%7]);
+    else snprintf(line,sizeof(line),"%04d-%02d-%02d %s",w->year,w->month,w->day,weekdays[weekday]);
+    slot_text(PAGE_RIGHT,100,line,1,INK_TEXT,ALIGN_RIGHT,false,176,82,452,116);
+    rect(PAGE_LEFT,116,PAGE_WIDTH,2,INK_STRUCTURE);
+    weather_icon(105,210,61,w->code);
+    reading(line,sizeof(line),w->temperature,"");
+    value_with_unit(302,210,line,strlen(line)>3?4:7,w->temperature==WEATHER_MISSING?"":"°C",3);
+    aligned(302,278,weather_label(w->code),2,INK_TEXT,ALIGN_CENTER,false);
+    /* 不改变七日缓存格式：不含今天时最多六列。过期数据以真实观测日为基准跳过已过去的日期。 */
+    int offset=0;
+    if(clock_valid){struct tm base={.tm_year=w->year-1900,.tm_mon=w->month-1,.tm_mday=w->day,.tm_hour=12,.tm_isdst=-1};
+        struct tm current=local;current.tm_hour=12;current.tm_min=current.tm_sec=0;current.tm_isdst=-1;
+        double delta=difftime(mktime(&current),mktime(&base));if(delta>=0&&delta<86400.0*WEATHER_DAYS)offset=(int)((delta+3600)/86400);else if(delta>=86400.0*WEATHER_DAYS)offset=WEATHER_DAYS;}
+    reading(a,sizeof(a),offset<WEATHER_DAYS?w->daily[offset].low:WEATHER_MISSING,"");reading(b,sizeof(b),offset<WEATHER_DAYS?w->daily[offset].high:WEATHER_MISSING,"");
+    snprintf(line,sizeof(line),"%s ~ %s °C",a,b);aligned(302,323,line,2,INK_TEXT,ALIGN_CENTER,false);
+    rect(PAGE_LEFT,354,PAGE_WIDTH,2,INK_STRUCTURE);
+    static const char *directions[]={"北风","东北风","东风","东南风","南风","西南风","西风","西北风"};
+    const char *labels[]={"湿度",w->direction<0||w->direction>360?"风速":directions[((w->direction+22)/45)%8],"空气质量"};
+    for(int i=0;i<3;++i){
+        int x=PAGE_LEFT+(2*i+1)*PAGE_WIDTH/6;
+        if(i)rect(PAGE_LEFT+i*PAGE_WIDTH/3,365,2,112,INK_STRUCTURE);
+        metric(x,labels[i],i==0?w->humidity:i==1?w->wind:w->aqi,i==0?"%":i==1?"m/s":"",i==2);
     }
-    snprintf(line, sizeof(line), "%04d-%02d-%02d", w->year, w->month, w->day);
-    aligned(PAGE_RIGHT, HEADER_CENTER, line, 1, INK_TEXT, ALIGN_RIGHT, false);
-    aligned(PAGE_LEFT, 92, clock, 2, INK_TEXT, ALIGN_LEFT, false);
-    const unsigned weekday = (unsigned)w->weekday % 7;
-    snprintf(line, sizeof(line), "%s · 数据 %02d:%02d", weekdays[weekday], w->hour, w->minute);
-    aligned(PAGE_RIGHT, 92, line, 1, INK_TEXT, ALIGN_RIGHT, false);
-    rect(PAGE_LEFT, 116, PAGE_WIDTH, 2, INK_STRUCTURE);
-    if (!dashboard_weather_is_live()) {
-        snprintf(cache, sizeof(cache), "CACHE %02d/%02d", w->month, w->day);
+    rect(PAGE_LEFT,490,PAGE_WIDTH,2,INK_STRUCTURE);
+    int first=offset+(s_info_config.include_today?0:1);
+    int count=WEATHER_DAYS-first;if(count>s_info_config.forecast_days)count=s_info_config.forecast_days;
+    if(count<=0)aligned(PAGE_CENTER,580,"暂无有效预报",2,INK_TEXT,ALIGN_CENTER,false);
+    for(int j=0;j<count;++j){int i=first+j,x=PAGE_LEFT+(2*j+1)*PAGE_WIDTH/(2*count);
+        aligned(x,518,i==offset&&clock_valid?"今天":weekdays[(weekday+i)%7],1,INK_TEXT,ALIGN_CENTER,false);
+        weather_icon(x,560,23,w->daily[i].code);
+        reading(a,sizeof(a),w->daily[i].high,"°");reading(b,sizeof(b),w->daily[i].low,"°");
+        aligned(x,603,a,count<=6?2:1,INK_TEXT,ALIGN_CENTER,false);aligned(x,629,b,1,INK_STRUCTURE,ALIGN_CENTER,false);
+        if(s_info_config.weather_text)aligned(x,648,weather_label(w->daily[i].code),1,INK_TEXT,ALIGN_CENTER,false);
     }
-    const bool is_today = clock_valid && local.tm_year + 1900 == w->year &&
-        local.tm_mon + 1 == w->month && local.tm_mday == w->day;
-
-    weather_icon(105, 214, 67, w->code);
-    reading(line, sizeof(line), w->temperature, "");
-    value_with_unit(302, 214, line, 7, w->temperature == WEATHER_MISSING ? "" : "°C", 3);
-    legacy_center(302, 277, weather_label(w->code), 2, INK_TEXT);
-    reading(a, sizeof(a), w->daily[0].low, "");
-    reading(b, sizeof(b), w->daily[0].high, "");
-    snprintf(line, sizeof(line), "%s ~ %s °C", a, b);
-    legacy_center(302, 322, line, 2, INK_TEXT);
-
-    rect(PAGE_LEFT, 368, PAGE_WIDTH, 2, INK_STRUCTURE);
-    static const char *directions[] = {"北风","东北风","东风","东南风","南风","西南风","西风","西北风"};
-    const char *labels[] = {"湿度", w->direction < 0 || w->direction > 360 ? "风速" :
-        directions[((w->direction + 22) / 45) % 8], w->nmc ? "空气质量" : "US AQI"};
-    const int values[] = {w->humidity, w->wind, w->aqi};
-    const char *units[] = {"%", "m/s", ""};
-    for (int i = 0; i < 3; ++i) {
-        const int x = PAGE_LEFT + (2 * i + 1) * PAGE_WIDTH / 6;
-        if (i) rect(PAGE_LEFT + i * PAGE_WIDTH / 3, 388, 2, 88, INK_STRUCTURE);
-        aligned(x, 404, labels[i], 2, i == 2 && !w->nmc ? INK_TEXT : INK_STRUCTURE, ALIGN_CENTER, false);
-        reading(line, sizeof(line), values[i], "");
-        value_with_unit(x, 452, line, 2, values[i] == WEATHER_MISSING ? "" : units[i], 1);
-        if (i == 2 && values[i] != WEATHER_MISSING)
-            rect(x + 43, 448, 8, 8, values[i] <= 50 ? INK_POSITIVE : values[i] <= 100 ? INK_SUN : INK_ALERT);
+    line[0]=0;
+    if(dashboard_weather_stale(clock_valid?&local:NULL,s_info_config.cache_hours)){
+        time_t fetched=dashboard_weather_fetched_at();struct tm now=local;
+        if(clock_valid&&fetched>0){time_t current=mktime(&now);if(current>=fetched){long hours=(long)((current-fetched)/3600);if(hours>=24)snprintf(line,sizeof(line),"%ld 天前更新",hours/24);else if(hours>=1)snprintf(line,sizeof(line),"%ld 小时前更新",hours);else snprintf(line,sizeof(line),"天气待更新");}}
+        if(!line[0])snprintf(line,sizeof(line),"天气待更新");
     }
-    rect(PAGE_LEFT, 492, PAGE_WIDTH, 2, INK_STRUCTURE);
-
-    for (int i = 0; i < WEATHER_DAYS; ++i) {
-        const int x = PAGE_LEFT + (2 * i + 1) * PAGE_WIDTH / (2 * WEATHER_DAYS);
-        aligned(x, 520, i == 0 && is_today ? "今天" : weekdays[(weekday + i) % 7], 1, INK_TEXT, ALIGN_CENTER, false);
-        weather_icon(x, 556, 16, w->daily[i].code);
-        reading(a, sizeof(a), w->daily[i].low, "");
-        reading(b, sizeof(b), w->daily[i].high, "");
-        aligned(x, 592, b, 1, INK_TEXT, ALIGN_CENTER, false);
-        aligned(x, 616, a, 1, INK_TEXT, ALIGN_CENTER, false);
-        aligned(x, 640, weather_label(w->daily[i].code), 1, INK_TEXT, ALIGN_CENTER, false);
-    }
-    footer(cache, w->nmc ? "中央气象台" : "OPEN-METEO / CAMS");
-
+    footer(line,w->nmc?"中央气象台":s_info_config.source?"Open-Meteo / CAMS":"Open-Meteo · CAMS");
 }
 
 static void trip_layout(void)
@@ -769,7 +746,6 @@ static void trip_layout(void)
     char line[128];
     snprintf(line, sizeof(line), "%s  %s", flight ? "航班" : "车次", trip.number);
     aligned(PAGE_LEFT, 136, line, 2, INK_STRUCTURE, ALIGN_LEFT, false);
-    aligned(PAGE_RIGHT, 136, trip.date, 1, INK_TEXT, ALIGN_RIGHT, false);
     rect(28, 168, 424, 2, INK_TEXT);
     aligned(PAGE_LEFT, 204, "出发", 2, INK_STRUCTURE, ALIGN_LEFT, false);
     aligned(268, 204, "到达", 2, INK_STRUCTURE, ALIGN_LEFT, false);
@@ -790,24 +766,18 @@ static void trip_layout(void)
     if (trip.note[0]) clipped_text(PAGE_LEFT, 452, trip.note, 1, PAGE_WIDTH, INK_TEXT, ALIGN_LEFT);
     rect(28, 487, 424, 3, INK_STRUCTURE);
     aligned(PAGE_LEFT, 516, "目的地天气", 1, INK_TEXT, ALIGN_LEFT, false);
-    aligned(PAGE_RIGHT, 516, trip.arrival_date, 1, INK_TEXT, ALIGN_RIGHT, false);
-    clipped_text(PAGE_LEFT, 548, trip.city, 1, PAGE_WIDTH, INK_TEXT, ALIGN_LEFT);
+    if(trip.city[0] && !strstr(trip.to,trip.city)) clipped_text(PAGE_LEFT, 548, trip.city, 1, PAGE_WIDTH, INK_TEXT, ALIGN_LEFT);
 
     page_trip_weather_t weather;
     if (page_trip_weather(&trip, &weather)) {
         weather_icon(75, 604, 34, weather.code);
         snprintf(line, sizeof(line), "%d ~ %d °C", weather.low, weather.high);
-        text(134, 565, line, 3, INK_TEXT);
+        clipped_text(134, 590, line, 3, PAGE_RIGHT - 134, INK_TEXT, ALIGN_LEFT);
         if (weather.rain >= 0)
-            snprintf(line, sizeof(line), "%s  降水 %d%%", weather_label(weather.code), weather.rain);
-        else snprintf(line, sizeof(line), "%s", weather_label(weather.code));
+            snprintf(line, sizeof(line), "降水 %d%%", weather.rain);
+        else line[0]=0;
         text(134, 626, line, 1, INK_TEXT);
-        if (weather.rain >= 0) rect(408, 628, 8, 8, weather.rain >= 60 ? INK_ALERT : weather.rain >= 30 ? INK_SUN : INK_POSITIVE);
-        footer(trip.arrival_date, "OPEN-METEO");
-        if (!wifi_mgr_is_sta_up()) {
-            snprintf(line, sizeof(line), "CACHE %s", weather.updated);
-            aligned(PAGE_LEFT, 664, line, 1, INK_TEXT, ALIGN_LEFT, true);
-        }
+        footer("", s_info_config.source?"天气 Open-Meteo":"Open-Meteo");
     } else legacy_center(240, 591, "暂无抵达日预报", 2, INK_TEXT);
 }
 
@@ -839,8 +809,7 @@ static void history_layout(const struct tm *now, int day)
     if (item.year < 0) snprintf(line, sizeof(line), "公元前 %d 年", -item.year);
     else snprintf(line, sizeof(line), "%d 年", item.year);
     legacy_center(240, 182, line, item.year < 0 ? 2 : 5, INK_TEXT);
-    snprintf(line, sizeof(line), "%d 年前", now->tm_year + 1900 - item.year);
-    legacy_center(240, 287, line, 1, INK_ALERT);
+    /* 年份已表达事件时间，不再重复距今。 */
     rect(PAGE_LEFT, 336, PAGE_WIDTH, 2, INK_STRUCTURE);
     const char *p = item.text;
     for (int i = 0, y = 365; i < 5 && *p; ++i, y += 48) {
@@ -862,15 +831,8 @@ static void history_layout(const struct tm *now, int day)
         p = end;
     }
     if (*p) text(PAGE_LEFT, 610, "...", 1, INK_STRUCTURE);
-    line[0] = 0;
-    if (!wifi_mgr_is_sta_up() && item.fetched_at) {
-        struct tm fetch_time;
-        const time_t fetched = item.fetched_at;
-        if (localtime_r(&fetched, &fetch_time)) {
-            strftime(line, sizeof(line), "CACHE %Y-%m-%d", &fetch_time);
-        }
-    }
-    footer(item.domestic_source ? "来源 接口盒子" : "来源 中文维基百科", line);
+    /* 历史条目不会因离线而失效；来源条款未确认时保守保留。 */
+    footer("", item.domestic_source ? (s_info_config.source?"来源 接口盒子":"接口盒子") : (s_info_config.source?"来源 中文维基百科":"中文维基百科"));
 }
 
 static bool ink(const draw_op_t *op, int dx, int dy)
@@ -883,8 +845,6 @@ static bool ink(const draw_op_t *op, int dx, int dy)
     }
     case NATIVE_GLYPH:
         return (((const uint8_t *)op->bits)[dy * op->scale + dx / 8] >> (7 - dx % 8)) & 1;
-    case GLYPH:
-        return (((const uint16_t *)op->bits)[dy / op->scale] >> (15 - dx / op->scale)) & 1;
     case BITMAP: {
         const int stride = op->scale ? TODO_TEXT_WIDTH : op->w;
         if (op->scale) {
@@ -958,6 +918,8 @@ esp_err_t dashboard_show(screen_mode_t mode, unsigned rotation)
     s_rotation = rotation;
     s_mono = (dashboard_mono_mask() & (1U << mode)) != 0;
     screen_rotation_size(rotation, &s_width, &s_height);
+    s_info_config=dashboard_info_get();
+    s_low_percent=axp2101_display_battery(s_info_config.low_battery);
     s_count = 0;
     s_sent = 0;
     s_last_x = -1;
@@ -972,12 +934,6 @@ esp_err_t dashboard_show(screen_mode_t mode, unsigned rotation)
         if (mode == SCREEN_MODE_QUOTE) quote_layout(&local, day);
         else history_layout(&local, day);
     } else return ESP_ERR_INVALID_ARG;
-    const int low = axp2101_low_battery_percent();
-    if (low >= 0) {
-        char message[28];
-        snprintf(message, sizeof(message), "电量低 %d%%", low);
-        aligned(PAGE_CENTER, 672, message, 1, INK_ALERT, ALIGN_CENTER, false);
-    }
     const esp_err_t err = screen_driver_show_stream(read_frame, NULL);
     if (err == ESP_OK && (mode == SCREEN_MODE_QUOTE || mode == SCREEN_MODE_HISTORY)) {
         __atomic_store_n(&s_quote_day, day, __ATOMIC_RELAXED);

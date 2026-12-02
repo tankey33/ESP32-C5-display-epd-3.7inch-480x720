@@ -12,3 +12,7 @@
 
 
 参考 ForFilm 的六色处理顺序、分栏预览和任务状态呈现。HueLeaf 独立实现，未复制上游代码、界面资源或色板。FrameFilm 使用 GPL-3.0。 [FrameFilm / ForFilm](https://github.com/kirmisaki/FrameFilm/tree/main/tools/ForFilm)
+
+新版 `native_font.bin` 为 Noto Sans CJK SC Bold 经 FreeType 以原生像素尺寸栅格化所得的设备专用 1bpp 字形数据，沿用 SIL OFL 1.1；保留 QUOTE-FONT-OFL.txt，不附原始字体文件。FreeType 仅用于离线生成，不链接进入固件。
+
+数据来源、必要短署名和待确认授权事项见 [docs/data-sources.md](docs/data-sources.md)。

@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#e7e7e4" />
   <title>Eink E6 3.7</title>
   <script src="/vue.global.prod.js"></script>
-  <script src="/eink_pipeline.js?v=otp6-album-original-1"></script>
+  <script src="/eink_pipeline.js?v=202612021"></script>
   <script src="/weather.js"></script>
   <link rel="stylesheet" href="/app.css">
 </head>
@@ -72,6 +72,7 @@
       </div>
       <div class="tab-group" aria-label="设备设置">
       <button type="button" :class="{ active: tab === 'settings' }" :disabled="busy" @click="switchTab('settings')">显示与轮播</button>
+      <button type="button" :class="{ active: tab === 'about' }" :disabled="busy" @click="switchTab('about')">关于与数据来源</button>
       <button type="button" :class="{ active: tab === 'system' }" :disabled="busy" @click="switchTab('system')">系统</button>
       </div>
     </nav>
@@ -88,8 +89,23 @@
       <p v-if="directStatus" class="status" role="status" aria-live="polite">{{ directStatus }}</p>
     </div>
 
+    <section v-show="tab === 'about'" class="panel" aria-label="关于与数据来源">
+      <h2>关于与数据来源</h2>
+      <p>固件 {{ screenInfoStatus.version || 'v2026.12.02.1' }} · {{ screenInfoStatus.build || '构建信息未读取' }}</p>
+      <p>天气：<a href="https://open-meteo.com/en/license" target="_blank" rel="noopener">Open-Meteo</a>（<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>）；数据经单位换算与摘要显示。免费 API 适用非商业服务条款。</p>
+      <p>空气质量：<a href="https://open-meteo.com/en/docs/air-quality-api" target="_blank" rel="noopener">Open-Meteo / CAMS</a>，<a href="https://ads.atmosphere.copernicus.eu/licences/licence-to-use-copernicus-products">Copernicus 产品许可</a>。US AQI 与中国 AQI 标准不同。</p>
+      <p>国内天气：<a href="https://m.nmc.cn/publish/cms/view/722665831f0a4e98800c41e691444963.html">中央气象台网站声明</a>；重新分发或商用需核实授权。</p>
+      <p>历史：<a href="https://zh.wikipedia.org/">中文维基百科</a>（<a href="https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use">CC BY-SA 条款</a>，原文作者与具体条目需核对），<a href="https://www.apihz.cn/api/zicitoday.html">接口盒子</a>（授权待核实）。</p>
+      <p>日签：用户导入内容由用户确认使用权；内置摘句保留书名及作者，译文权利另行核实。农历数据许可证随源码分发。</p>
+      <button type="button" class="ghost-btn" @click="loadScreenInfoStatus">读取构建信息</button>
+    </section>
+
     <section v-show="tab === 'wifi'" class="panel" aria-label="同步状态">
       <div class="sync-grid">
+        <div><strong>天气来源 / AQI</strong><div>{{ screenInfoStatus.provider || '未读取' }} · {{ screenInfoStatus.aqi_standard || '—' }}</div></div>
+        <div><strong>数据更新</strong><div>{{ screenInfoStatus.fetched || '未知' }} {{ screenInfoStatus.stale ? '· 待更新' : '' }}</div></div>
+        <div><strong>电源状态</strong><div>{{ screenInfoStatus.soc >= 0 ? screenInfoStatus.soc + '%' : '未知' }} {{ screenInfoStatus.charging ? '充电中' : screenInfoStatus.usb ? 'USB 供电' : '' }}</div></div>
+        <button class="ghost-btn" type="button" @click="loadScreenInfoStatus">更新详细状态</button>
         <div><strong>同步状态</strong><div>{{ syncStatus.busy ? '同步中 · ' + syncLabel(syncStatus.tasks) : deviceOnline ? '空闲' : '设备未连接' }}</div></div>
         <div><strong>设备时钟</strong><div>{{ statusDetails.clock || '等待校时' }}</div></div>
         <div><strong>SD 卡剩余</strong><div>{{ statusDetails.sd_free_mib >= 0 ? statusDetails.sd_free_mib + ' MiB' : '不可用' }}</div></div>
@@ -273,9 +289,11 @@
           <option :value="0">按顺序</option><option :value="1">随机（一轮内不重复）</option>
         </select></label>
         <button type="button" class="ghost-btn" @click="quoteSettings(2)">重置本轮</button>
-        <span v-if="quoteMode === 1" class="hint">本轮已用 {{ quoteUsed }} 条</span>
+        <span class="hint">本轮已用 {{ quoteUsed }}/{{ quoteTotal }} 条</span>
       </div>
-      <p v-if="quotesLoaded && quoteEntries.length > 0 && quoteEntries.length < 7" class="hint">句库不足 7 条，一周内可能重复。</p>
+      <p v-if="quoteToday" class="hint">今日：{{ quoteToday }}</p>
+      <p v-if="quoteTotal > 0 && quoteTotal < 7" class="hint">句库不足 7 条，一周内必然重复，建议至少 30 条。</p>
+      <p v-if="quoteTruncated" class="hint">当前仅前 128 条有效独立摘句参与轮播，原文件保留。</p>
       <form class="todo-actions" @submit.prevent="updateLunarYear">
         <label>农历年份<input type="number" v-model.number="lunarYear" min="2025" max="2099" step="1" required></label>
         <button type="submit" class="ghost-btn" :disabled="lunarBusy || !deviceOnline">更新全年农历到 SD</button>
@@ -401,8 +419,34 @@
     </section>
 
     <div v-show="tab === 'settings'" class="panel">
-      <details><summary>高级色板校准</summary>
-        <p class="hint">依次显示纯色，在均匀日光下与白卡一起拍照。将白平衡后的 RGB 填入色板并保存。</p>
+      <details><summary>照片校色与波形诊断</summary>
+        <p class="hint">三张卡直接显示原生墨色码，不经过照片量化，不写相册。固定竖屏方向。建议暂停轮播、接 USB、锁定相机曝光/白平衡并将中性白卡放在屏旁；每张刷新结束后拍摄。色卡不能直接反推电压波形。</p>
+        <div class="todo-actions">
+          <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline || busy" @click="calibrationPatch('card0')">A 六色基准</button>
+          <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline || busy" @click="calibrationPatch('card1')">B 八组混色阶梯</button>
+          <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline || busy" @click="calibrationPatch('card2')">C 六色混色矩阵</button>
+          <button type="button" class="ghost-btn" :disabled="calibrationBusy" @click="exportCalibration">导出校色追踪 JSON</button>
+        </div>
+        <details><summary>驱动初始化 A/B 对照（实验）</summary>
+          <p class="hint">两组均先白底清屏，再显示完全相同的原生 B 卡。区别仅为目标帧的初始化方式。每组拍摄一张，保持光照与曝光一致。规则点阵是卡片固有结构；重点比较串色、亮度、残影与边界。</p>
+          <div class="todo-actions">
+            <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline || busy" @click="calibrationPatch('card0',1,false)">纯色卡 · 旧初始化</button>
+            <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline || busy" @click="calibrationPatch('card0',1,true)">纯色卡 · 完整初始化</button>
+            <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline || busy" @click="calibrationPatch('card1',1,false)">A：白底 → B 卡（旧初始化）</button>
+            <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline || busy" @click="calibrationPatch('card1',1,true)">B：白底 → B 卡（完整初始化）</button>
+          </div>
+        </details>
+        <details><summary>波形前帧对照（实验）</summary>
+          <p class="hint">每项使用相同原厂 OTP 刷新两次，不修改 LUT。暂停轮播，USB 供电；每次完成后拍摄 B 卡，约 60 秒。可导出前帧与作业校验值。</p>
+          <div class="todo-actions">
+            <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline || busy" @click="calibrationPatch('card1',1)">白底 → B 卡</button>
+            <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline || busy" @click="calibrationPatch('card1',0)">黑底 → B 卡</button>
+            <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline || busy" @click="calibrationPatch('card1',2)">黄底 → B 卡</button>
+            <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline || busy" @click="calibrationPatch('card1','card1')">B 卡 → B 卡</button>
+          </div>
+        </details>
+        <p class="hint">实拍色板来自本机三张校色照片，属于相机估计值。先预览再保存；原色板仍可恢复。波形测试：分别显示白、黑、黄，再显示同一张 B 卡并拍照，保持曝光、光照及温度一致。</p>
+        <button type="button" class="ghost-btn" @click="useMeasuredPalette">采用本机实拍色板（预览）</button>
         <label>采样照片 <input type="file" accept="image/*" @change="openCalibrationPhoto"></label>
         <label>取样对象 <select v-model.number="sampleTarget">
           <option :value="-1">白卡</option>
@@ -435,6 +479,29 @@
         <p class="hint">单击打开快捷页面，再按一次返回原页面并继续轮播。</p>
         <p class="status" role="status">{{ shortcutStatus }}</p>
       </form>
+      </details>
+      <details><summary>屏幕信息与预报</summary>
+        <label><input type="checkbox" v-model="screenInfo.source"> 显示扩展数据来源（必要短署名始终保留）</label>
+        <label>缓存提示阈值（小时） <input type="number" min="1" max="72" v-model.number="screenInfo.cache_hours"></label>
+        <label>低电量阈值（%） <input type="number" min="5" max="50" v-model.number="screenInfo.low_battery"></label>
+        <label>预报天数 <select v-model.number="screenInfo.forecast_days"><option :value="5">5 天</option><option :value="6">6 天</option><option :value="7">7 天（数据允许时）</option></select></label>
+        <label><input type="checkbox" v-model="screenInfo.include_today"> 包含今天</label>
+        <label><input type="checkbox" v-model="screenInfo.weather_text"> 显示天气文字</label>
+        <p class="hint">现有七日缓存不含独立降水概率字段；不含今天时最多六天。充电或 USB 供电时不显示低电量提示。</p>
+        <button class="ghost-btn" type="button" :disabled="!deviceOnline || screenInfoBusy" @click="screenInfoRequest(false)">读取</button>
+        <button class="ghost-btn" type="button" :disabled="!deviceOnline || screenInfoBusy || !screenInfoLoaded" @click="screenInfoRequest(true)">保存信息设置</button>
+        <p class="status" role="status">{{ screenInfoMessage }}</p>
+      </details>
+      <details><summary>高级刷新设置</summary>
+        <label>照片刷新策略 <select v-model.number="refreshPolicy">
+          <option :value="0">标准 · 原厂 OTP 单次整刷</option>
+          <option :value="1">清晰（实验） · 同帧二次整刷</option>
+          <option :value="2">省时 · 单次整刷，不额外清屏</option>
+          <option :value="3">完整初始化（实验） · 每帧重设原厂 OTP</option>
+        </select></label>
+        <p class="hint">清晰模式约需两倍刷屏时间及能耗，改善残影的程度需实测。省时模式不缩短原厂波形。完整初始化模式在复位后重新配置已有面板寄存器并显式选择原厂 OTP，保持单次整刷。并非新 RAM LUT，效果需要实拍对照；温度保持原厂固定值。</p>
+        <button class="ghost-btn" type="button" :disabled="!deviceOnline || busy" @click="saveRefreshPolicy">保存刷新策略</button>
+        <p class="status">{{ refreshPolicyMessage }}</p>
       </details>
       <section class="panel" aria-label="页面显示模式">
         <div class="field">页面显示模式</div>
@@ -631,53 +698,55 @@
           </button>
         </div>
 
-        <div class="field">混色细节</div>
-        <p class="hint">用六种墨色的疏密表现更多层次，可先对照预览再发送。</p>
-        <div class="style-grid">
+        <div class="field" v-if="!recipeMode">混色细节</div>
+        <p class="hint" v-if="!recipeMode">用六种墨色的疏密表现更多层次，可先对照预览再发送。</p>
+        <div class="style-grid" v-if="!recipeMode">
           <button v-for="m in ditherModes" :key="m.id" class="style-card" type="button"
                   :class="{ active: ditherQuality === m.id }" @click="setDitherQuality(m.id)">
             <strong>{{ m.name }}</strong><small>{{ m.note }}</small>
           </button>
         </div>
 
-        <label>照片算法 <select v-model="inkEngine" @change="scheduleDither">
-          <option value="clean">六色净化</option><option value="fine">细腻</option><option value="sharp">锐利</option>
-          <option value="vivid">鲜艳</option><option value="legacy">经典</option>
+        <p class="hint">标准模式使用实测混色响应（采用实拍色板时）；保色适合插画，柔和适合人像。经典与旧细腻算法保留用于对照。</p>
+        <label>照片算法 <select v-model="inkEngine" @change="changeInkEngine">
+          <option value="standard">标准（均衡）</option><option value="fine">细腻</option><option value="art">保色（插画）</option><option value="portrait">柔和（人像）</option><option value="sharp">锐利</option><option value="vivid">鲜艳</option><option value="text">文本／线稿</option><option value="v2">旧细腻（对照）</option><option value="clean">六色净化（旧版）</option><option value="legacy">经典</option>
         </select></label>
         <details class="ink-settings">
           <summary>色板校准与抖动</summary>
+          <p class="hint">{{ measuredPaletteActive ? '实拍色板 · 分色对响应已启用' : '通用／自定义色板 · 使用理论混色响应' }}</p>
+          <button type="button" class="ghost-btn" @click="useMeasuredPalette">采用本机实拍色板</button>
           <div class="sync-grid">
             <label v-for="(color, index) in inkColors" :key="index">{{ ['黑','白','黄','红','蓝','绿'][index] }}
               <input type="color" v-model="inkColors[index]" @input="$nextTick(scheduleDither)">
             </label>
           </div>
           <div class="todo-actions">
-            <label>预设 <select v-model="photoPreset" @change="scheduleDither">
+            <label v-if="!recipeMode">预设 <select v-model="photoPreset" @change="scheduleDither">
               <option value="photo">照片</option><option value="illustration">插画</option>
               <option value="document">文字截图</option><option value="portrait">证件照</option>
               <option value="none">原色处理</option>
             </select></label>
-            <label>算法 <select v-model="inkAlgorithm" @change="scheduleDither">
+            <label v-if="!recipeMode">算法 <select v-model="inkAlgorithm" @change="scheduleDither">
               <option value="floyd">Floyd–Steinberg</option><option value="atkinson">Atkinson</option>
               <option value="stucki">Stucki</option><option value="sierra">Sierra-3</option><option value="jarvis">Jarvis</option><option value="bayer">Bayer（经典）</option>
             </select></label>
-            <label>扩散强度 <input type="range" min="0" max="100" v-model.number="inkStrength" @change="scheduleDither"></label>
-            <label>误差上限 <input type="range" min=".05" max="1" step=".05" v-model.number="inkCap" @change="scheduleDither"></label>
-            <label><input type="checkbox" v-model="inkSerpentine" @change="scheduleDither">蛇形扫描</label>
+            <label>{{ recipeMode ? '混色强度' : '扩散强度' }} <input type="range" min="0" max="100" v-model.number="inkStrength" @change="scheduleDither"></label>
+            <label v-if="!recipeMode">误差上限 <input type="range" min=".05" max="1" step=".05" v-model.number="inkCap" @change="scheduleDither"></label>
+            <label v-if="!recipeMode"><input type="checkbox" v-model="inkSerpentine" @change="scheduleDither">蛇形扫描</label>
             <button type="button" class="ghost-btn" :disabled="!deviceOnline || busy" @click="savePalette">保存色板到设备</button>
           </div>
           <div v-if="inkEngine !== 'legacy' && inkEngine !== 'clean'" class="sync-grid">
-            <label v-for="spec in [['tone','色调映射',1],['vivid','色度',2],['wL','亮度权重',2],['wC','色度权重',2],['noise','阈值扰动',.4],['edge','边缘保护',1],['sharpness','锐化',1],['localContrast','局部对比',1]]" :key="spec[0]">
-              {{ spec[1] }} <input type="number" min="0" :max="spec[2]" step=".05" v-model.number="advancedInk[spec[0]]" @change="scheduleDither">
+            <label v-for="spec in [['tone','色调映射',1],['vivid','色度',2],['wL','亮度权重',2],['wC','色度权重',2],['noise','阈值扰动',.4],['edge','边缘保护',1],['sharpness','锐化',1]]" :key="spec[0]">
+              {{ spec[1] }} <input type="number" min="0" :max="spec[2]" step=".05" placeholder="模式默认" v-model.number="advancedInk[spec[0]]" @change="scheduleDither">
             </label>
-            <label>点增益 n <input type="number" min="1" max="2" step=".05" v-model.number="advancedInk.dotGain" @change="scheduleDither"></label>
-            <label><input type="checkbox" v-model="advancedInk.skin" @change="scheduleDither">肤色保护</label>
+            <label v-if="!recipeMode || !measuredPaletteActive">点增益 n <input type="number" min="1" max="2" step=".05" v-model.number="advancedInk.dotGain" @change="scheduleDither"></label>
+  
           </div>
           <button type="button" class="ghost-btn" :disabled="!deviceOnline || busy" @click="restorePalette">恢复默认色板</button>
           <p class="status" role="status">{{ paletteMessage }}</p>
         </details>
         <progress v-if="previewBusy" :value="conversionProgress" max="100" aria-label="预览生成进度"></progress>
-        <template v-if="renderStyle !== 'flat'">
+        <template v-if="renderStyle !== 'flat' && !recipeMode">
           <div class="field">六色降噪</div>
           <div class="style-grid">
             <button v-for="m in sixDenoiseModes" :key="m.id" class="style-card" type="button" :disabled="busy"
@@ -783,6 +852,6 @@
     </div>
   </div>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=202612021"></script>
 </body>
 </html>

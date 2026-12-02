@@ -36,6 +36,8 @@ esp_err_t screen_driver_fill(screen_color_t color);
 /* 推送与面板同格式的帧：列优先，每字节 2 个纵向像素（高半字节=偶 y） */
 esp_err_t screen_driver_show_frame(const uint8_t *frame, size_t len);
 esp_err_t screen_driver_show_stream(screen_frame_read_cb_t read_cb, void *context);
+esp_err_t screen_driver_show_calibration(screen_frame_read_cb_t read_cb, void *context);
+esp_err_t screen_driver_show_calibration_ex(screen_frame_read_cb_t read_cb, void *context, bool full_init, uint32_t *refresh_ms);
 esp_err_t screen_driver_show_stream_ex(screen_frame_read_cb_t read_cb, void *context,
                                        screen_before_refresh_cb_t before_refresh, void *refresh_ctx);
 /* head：已经从 HTTP 收下的前缀，先写再继续 read_cb，避免上电时把 TCP 饿死 */
@@ -48,6 +50,8 @@ typedef struct {
 } screen_upload_report_t;
 uint32_t screen_driver_generation(void);
 uint32_t screen_driver_refresh_count(void);
+unsigned screen_driver_refresh_policy(void);
+esp_err_t screen_driver_set_refresh_policy(unsigned policy);
 typedef enum {
     SCREEN_UPLOAD_RECEIVING, SCREEN_UPLOAD_REFRESH,
 } screen_upload_phase_t;

@@ -1,0 +1,2 @@
+Default palette RGB grid coverage 496 / 32768 (out of gamut uses nearest ink)
+Exact resize, flat resize, tetra coverage, graphic path, frame, cancel passed

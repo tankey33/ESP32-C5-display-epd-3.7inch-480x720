@@ -1,0 +1,2 @@
+PASS legacy/full-init exact command order; 24 injected failure points; PON/DRF/POF order
+PASS policy 3 and A/B route static checks

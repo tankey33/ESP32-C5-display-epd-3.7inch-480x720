@@ -314,116 +314,232 @@
     stucki:[[1,0,8],[2,0,4],[-2,1,2],[-1,1,4],[0,1,8],[1,1,4],[2,1,2],[-2,2,1],[-1,2,2],[0,2,4],[1,2,2],[2,2,1]],
     jarvis:[[1,0,7],[2,0,5],[-2,1,3],[-1,1,5],[0,1,7],[1,1,5],[2,1,3],[-2,2,1],[-1,2,3],[0,2,5],[1,2,3],[2,2,1]],
   };
-  // 固定种子的高通阈值纹理，压低随机纹理的低频成分。
-  const threshold=(()=>{
-    let seed=20261125;
-    const white=Float32Array.from({length:4096},()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296-.5;});
-    return white.map((v,i)=>v-.25*(white[(i&~63)|((i+1)&63)]+white[(i&~63)|((i-1)&63)]+white[(i+64)&4095]+white[(i-64)&4095]));
+  // 离线生成的周期 void-and-cluster 64x64 阈值；不改变经典路径。
+  const threshold=(()=>{const raw=atob('ww+UBCMMXwbuDWMD0AjtAMUGgwHTCrEHsAIuDgUE9gaxCuYEHAkkAGIHwwGuCgwGIQkaDcwEaA8jBIsNaQC8CNcDlA44CJwJGQ8mC58IPwQ6ByUA2AOmCoUCOQinCXYFUQJPCj4EBgjCD5wEQgG6BcAJfASqDoIDbQdfAkUKwQH2DckJmwJKCRoAqQpwDqIMewlwD98FaA1GAS8LVwjRD3YDhQyPBvwDXAviDDwIbQDHDowGxArAALoHRAYwC9cEgAoJAckLQQWSAOgMhAGvDjIN/QUFCf8OGwFdBucDvA3WCJsGjQ7iAZAJwgI5BwULQg8/ABoGlwrgAIENOAZ5CJMFqgNeDSsPkAftBYMEOwKhC0cDqAggBPwOVQWMCf0BrQvcACUPrg2uCWkDyw8SBcMLlgJTCDUOMQzHAt0OBgLyDPsGFgPlDQIEVAmVBmQCzQkjA8wLdAQRDVsKKQwVAyMPKABVCzkFLA2yC2IOygiHAloN5Ad6DBEJZA94Cw0BuQwSC5oGAwJlC0oB9A/uB50GfgDpDFQKCgdLANMNWgeXBQcK6AeeAr8FHwdxAUwJpwPBDbwBaQW8A/EJEQibBSMJgQ/1BWEKkwffD7wEEAvNB3IPtgFxB4kFog9nAeEHvgXdDHsIbQO9B38AbQWxA8EGYAs1BJcBtgXpAhAEvAevAnsAtghbBGoM5wgcDa8DmQrXDgAFpwG9C8EDjgwCA4MOwgGbBC8MiwA4DhgLqwwjBg0KZwujCPwP7wDqC8UNkAFSCwEAfQzKAhEBDAw6DncAMgWqDf4JrgD1CIQEuAufAnQKVwE2DisGag8WCnEM+AG/D7IJmg52B+cMKApqDhYHQA+dCiAOlAXGAvcJSgXjDeoCRAmtB64P0glTBkII6ApWDRYJnA9wCogIUARBApwHzQ4eANQGjAyvBJoCSwe4AwsFmwj3DqEJygWHCHADuga5CnIIwQKcDJ4Gog7ZCSgH0w9lBPgI8gp1AboE3Q0zCNcASAWsAhYLMgDBBEgJRQzvBCgDBAF8B50OSgBQCNQBNgwCBrYNMgJFBVsBEA+cANgFLwf0A5oBsAYjDXYPMAFHBQ0E9w02CWwGCAtKD88JGg7gBuEBfwQDDToKjw3cAdQOyANMC04OFwQEAhMNxwCFBUYMCAJgDVMH2gJ3CT0G2QoPDQMJzw1PBroP6wHiBccNKgjWCcwMJwa2C2EP6wYCC50A/QNsCuUM+Qj1C2MEigrjAocLkw4XBbUCJQn9Cg8IugsZAnIDMQ1kAO0HTwGzDCsDaQt2DhwHTQEEBUMIeAyzBRYAvwdvCvYFwgiQA7oNkwmTBksD0w4qDAkAVQ56A2MHGgSGARkIoAuyA/sIJwuqAccPvwNZAnEK8QROA0cNuwgAD1wHYQMkDmMCqQddD/wMKQAJCP8J+QvcBTYDVA2xCZIPvQVeCngOhwVRBJ8KBgZeCJAAvgPgCnoPDAPLCRAH7A+lAlYMMQFeD84KxAdNANILJgVkCtcH0QVyCzECNQ9zDLIFPQ44CrEA5Q50BnMEngsUB+kIvwAHDpoJXwFABnYEjQtUAI4GJAXdCWIB7AioBdUN7AE6D+EAGQ6GBoYAowdsAa4I2AIRDO4Iog1iAlQPIQxBCc0NWAbcC6ABWA3DBIAJEg7kBqcEdQJKDvcDeA9/CDoBRwT1D+sI/AQLCmoAZAn/AkUH7gxgAs8HDwCtDVQF7w6uDB0EQQesD8EKGAK3DFYI1g/2CrsNxAOABkwMVAPJBEcH0giHCh4FPgxPBLUOxQz/Br8B2Q+tAAwKDARVB3UFmAJcAI0HBgTXCucAUghaA2MLNAm4DMEFMgfcClgC2Q1nDAADDgEtDacG7AtMBGcPswEWBR4JPA2gCngDcwlEAecH3QUADCoDMQnyDe4Etgk3AyQBRAecCyQCdw4/CUgLygw6BMwBWg92AjkJwgrbBRUEawvSBwgFqgYqDZYBCw9pCssM9wjwDXAFHg8lDDQGXgDiDuABLQr0AEoNEAaYCcMGSAqPB9gOpgFmCLANRgbaCvcLFA/RAs8Fhg9BDMUCVwu9Ab0NIwBsBZEH8QCeDiwG/wxNBAIPZwrJB2sBLQaKAMAO6wd2Cw0HeA37AjoASw4yCVgDww7UC6QICwuLA04IvgS0DxIC9QkqB2cC3g0RBRUI0wMcDLoIdQO5DpAEbwBQDswDAQvmBSUDPgooAf8H7wMiBykKewEeCIcG5QSkDg4KAwjiCiwPxQNODCoLDQJpCGcJoQBaBfgC9w8bCqMNuwKECbEFswCoBKoPsgcYCmINIAHuBaoCIgBCDikG3QD2CzMDYAYUAVkL4QPtCJQKCg1zBt4PHQUoCwIC5gjQC1IFyAwzAmoJnw+zBKAMVA52AB4MrAReDkUL0wB0DcEIfgNFAnEG2gzqCMQCZAelBGMP7wuhBvMNLgwTBCQHTQVSDKkDYQ7RDK0I2AsxBm4CtgRtDHAIUAp8DYsElwnRDlIHBAufDWgIzw7eDLsAMQ+YAegC8gcdAOYMZgeWD5IBFweTCLAOIQDRC1cHXgJTCawFvgHYCOAMZgOSCTEEBwfvDx8FNA4dAdkFbgrMDT4A8AkfA4kBNAiWCQMAWgvkCPYAyQp+B+kBPgODCvUAJg/1BusK+w7QA4MG/QdSAuQMbQGKBcUJtwLsBHsGogdgBMIJpQsmDiYKSQarArsJhA2JA68KdQS/BkYFBQ6MA9AK4g8BBLcGQQDIB00PAwuxDHUAXApzCMULIQKzD3EFkwweB2QOLARtDaIFLg9qAiMOigSbD2EG4QmbDvoEGw0YCWUDigF3B/kA7Qv7D7cKYgTwCIgDhA8EAAMMUwonAoEMewXmBlMBsAQiDyoEWAvSBZoAWAyPAp4NIgu0CNIAtwclDawJyguoDi0FgAJhAfMF+gI4DO4D3AafCS8EXQiLAmEL+AXRCPsKZwOIB+8M+QU3CB4CZgwaAdUFRwjzA5ELJw5uBb8MVgngAisFYgCYDksM6AYyC8MH7A1QA30OHQiLD4YDUQ2mCPIL6gBJCIEOVQlVD8AH7gmVAY8Elg5OBiAC0g3kAqMKdwY/DSQIGQoLDmgHOw+kAKsNSgwDAaAOyATuAcEPuQCJDHwBxAn+ArQLXAlWBOYNNAvhDxQAqwcVAuYJWw/pBVwNQAqYByUGEwKyDUsBCATQBQoJcgE/C1YAWwn4CvYBEgf4DRkDCgW8Bv8B4wPXBbAPXww6CX0LPwVMBxgBoQilA5sL8A5nBOEIlAF8Be4K4QI5BkMJjwqKB08NpgnVB6AEngr9Bo8OXwBDDVkHZAPaCGkCpgaZDMgKogSBAHQIogFjDjwDggvUCd8EwwgRDzIK+ww9BSwHyw3bBAsDzg6hBdsJ1gyMAXwKRg2TC2EAAgi8AgkEiQBID0YEqgzGD44JKQIVBgwAzgx8A78JlQ4gCJYEfg8uA2AB+AumA14G2g52DdUDzQXNCgwFNw/wAJsKfg14BGYOvgItB8ELtgOkBo0M/ggeAaEPlAK0DJQGcwBQAucOpANyCpEGZQz+B7oA0gOfC5oIGA9cBOUITA4wCrMGhg1lCnoIoQFtBucEzwD9DZ0HaAqxD4oLgQbIATQNUQBWC8sGRg5rBTgAMwthAkUI2ADVD4wILQKFBiYM7wejBbcJtgC5CNIOeQ2qCXcPPAROBRIMEwj7BZUKNQNqCzII/wvgCP8A/Q9VAiYJSQ1RDwAGAAB5BwYDYgamDH8B2w6NBVYCLAzfCb8N8QfPCncMQwNDBYICZwimBCIMGwcBCdYNDwT0CbIIig/5DBsFYgnVC6gCkQziCTIEWg6yAQgDfw9RC4IG9QT2AvUBBgtDABkHwQ7UA54AZQ5lB7cPPQTUBZECzQwwBSELOwS4BigCvQraBB8OFwsAASwFuweeA2gLegcVD1YFdwuDAhwEAgmGDt0GqA3RAOoOlwNrCtQCmgWtAZ4MvQJ4Bz0KywFvBjcOlQSLB84NMADvChoJFQdjDEAEnAHxDB8JJgbMBxAOzgkXAvUKkg1OCfMEEwFzDYEJIg5wB+QJZwB1DssLogklCFEMpwITCekP8ws3AjkNfAk5ABoDMAkrAY4PHgZ5AEQL5gFwCeUK4AV9DRABZg/WC+YH7g6KBioBKwSuDh8LHgNWCocBZwXKBgQPnQNrDe4AYwgsCjAPjgsSATwMRQMfDVIGbghrBFQCMAxSCiMCaga7A6wBNg+LCK4FkQGsA5UPLQFpDekGigMhCigIPQ9vBIsGdA55A/sLSQciDSIIRA9mBNIMMgPdCIkH2QRJCSIGpgCLCg4FlQ3ECxgIiAAhB/UMkQ+eCNkLhAL+BHgK5AUWDhIDgQd6BfgDxA/OCCcFXAE/D6UM1wadBWQIlwyyDroK0wvaBusCYAznDTwG3QdUBP0JWQWMAAkOuQVzAYYK6gxRCOkNYQRjCvYEdgEECq8Fxwc0APgPWgzWAfEKhw53A08M0whIA34J0wVQD9AERQmwA7gAIwrJDBsI8Q9KAqgLywQcAFMOqwrwBrkCTQq/C8YDEgCQCm8P2gChBLAHPQFoBawNewSNCioJSQC6DAkLTwLhDsAISwsEBCkH3QvyAPQFsAlYAPkO2wIXDBsONAKgDXsLJATOAsAGYQ1KBE8IMALdDw4A+w1IAm4MuAGWC2MGoQ2tBOQBKAaCABIJ2AbbDPIJswgBAogNkwDEDjwHYwkTDp4HXAPRDQIKlgPNDwsJlQDlBxEChQ5dAycHJQ4BBhkMTQeiAqYNaQnwAr0PLALlBmMNRAhkBugIoQMOB30JJAYQCgwOmQhrAMoJ1AzOBm8FsgqfB2wESQpLCCEO1gKnB9YObQlIDS0LSA7RAzwP1QIFBv4LjQRfCNwMzgV/AqkEnQv5AQAJwAszBnkCYgoFDSEP8AV/C3YIvwTMADwJhQEcBVIPGABhDA0FnAgHC1UDRAWLCz4Bcw/SCpYAow6xBDMB1wszBZAP6gWPAYMLpw7ZA/0MZgYTD68AIAXKCgYBqwveA+oG8QI4BTkBmQdGC9UAjw+IBvcKkgM2AfkPNAqtBggNgAVXACoOdAznBusDlwLMCR8B7Q7tDK0KzA+AAwENxwnpB1cGRw7dA98OtQBXCpwCuwymBU4EJw2CCKYCFg9zBxwC3gprA/QNwgfrAJkJcwLCC60DrQnPBs8P1AiGBZ0BbQ9YCFUKfwxmCSkEBw30ByADQw5LCRgMIwiFDagAFAQKD2kHoghZAegEbAuMB4cMOgX6BvwB8QN/BggIOgvEAUIEtgr+AF0HOwyQDfYItg5GB5sJDAKmC30GggrHDC4J+QMCDTYILgr9At0EkQ14CEEBdAdODTsDSAxDAl0OxgnoCzcAwg24BcUBbg74BEQCFwozAFgE+QYWAikFzwjjCm8CRgoNA4MPggmxDT0Abg8QA94IBQwRCskNGQGXDsgFigzADUADiAnoBfUH9ATtAyoAww0sCNIPFQHAA4sFFwCoBoIOvAB6BjMPMQsqBrYPKAVsDt8KJwCqBJUHNQY3DSYEPwekAh8PoAbFCo0I8AvKDsQFvAyYCg8OQQNXD1sMBwZfDT4FHAt9A/oFgQh+BJIKRA67BVoAnwSHCSQDGAdAAmoI8g+iC3oCOAGUD2IMUAZLCjED0QSUBw4OeQtlD6kJrws8BU0MGgIvCU4AHwwdCtMBCQb0CP4NKwteA8oADglABU0LawiZA24Amw3EBngBzQikD/wAEwarCT0H5gAuCLQBWw7WBgIBqw70C54BUw1LAt8HiA/DDIAIKAxMDwkKdAWrAYYEFw7sCmEJhgJ+C7UBoQ43DO8J+QIXCIgBcQRmAsgI5gNsDUgHkgQXA+AHOQS1DD4PpAFNCGgMmg99CnkOAQELDbwJ5A9/BVMDjAvCBHsHwgMPDN0BZw59BFQLiwkLBIQM/AipAlYHFQqxBtMEUwuDA70GTAH3BBELnwAmDTMHKwp+Bn8DXwWmBzIOpwh+BfcGsAAdDcwFtQp7DXUH6w/pCf0AXA6oCvQMvg5vCeUCowYhBeoJcgKHBH8HLQMaDAYHwAQ1AtQH9glmDX4C8AraDYoIegqQBaQM7gK5DxUApQe/CikNVwT2D3oAdQmSDq8BGgrjDqMCeQafAw0JDg9AAKgMQQ/pABINtwNsAB0LGwRJD78IfQL6DnIGKQGvDKsF4gJBCPIFXQIPB80ABAycCn0Abg38BhEOgAG+CMIF0gGcDj0LrQwMAVkPNwlTAEIGwAKCD44A7QagCIwNaAbgBCcPLgHeBbELbwMhCIMM6wW2BzYNiQsFCC0OIgUlC+0ChghbC/IGJwobBvMOdAmfDPIBTAq7BPoLaAODCDQEewryDggMdwGgD14LXgXKDYMH/g8iBIgLpQXdClgPDwrGDeID4whNBmoEWwdXBXMOhgxdBLgHTQ3fA1oKjAK1CwUC4AksA5AIZw2WCv4BDwXqDREADgQkCdsAPww/AmEHWQ04BEwCiA6xAeYLuQS0B0wDQwacDSYHTAC+CbMOtwuAAFEGBgnSBPoJ6APGCGMBUgMnCTgCNQgXAQYNlwTWAK8H1goHAAMPVwI1DEIDTAjrCVUBswt2Ce8BBQ9mBRIIHg5eDO8Geg7QAGkGKQ/OC9cCbQqiBqMP2AQzCrEORwHzCTIGtQ0BCD0JCQNkDScB3A90C28BfA77B0ENQgJjBY4HuQ1EAzANBQAdDpAG5A7ADP4FJAyADrQJmAOXBqcMEQP8BX8NXAgfCv8NGwvtAS8PAgcuBYsORQY0DHQAwwqTBI4BWgliBfoD2glsB0UE8wi4DtUBlgx7AvgGqgXxCNoPtQSBCgoALwUXD6sGtAqsCFEFngm2AscF+gq9A1kJqQ8JAikLvgbRBx0M1wHYCVoEfwo2AO4GyQL+DmEIawmZD3ABCgzNA6kFmQCYBtQEVQ2BA7sKCwGvCAoEUAnbD6EHogPfDOcKpw/AAZoNlwBdC5UFSAjmCpsDvg2VC9oDsgAQDJMDtgwuBw8LPQJ5BKIA+AzJAwcMTw8cAdIGkAzZABMKBQXJDg4DjgpJBZMCrgdfD4IFmQ0sCxUFjQCuC3AEagqCBwAC2A9/CcsH5QviAGAJrAz0AuENKwcuDVABNwa7Dk8AEAgYAwIMlggPBhYNSQM1ARUOhgmXByYC+gzGB4QGhQl1D2gBOg1sCQIOlgfMDsgG4ghpBAEKMA4qBToIDQ2oAx0JPAHQD6sItw1zC1EB7AMcCM0BBgpdDVoC7AYUDgYFOw2QC90CbQ5cAnkPWgbaBwwPCQUuAkMLRgMUDLgJIwUGDtAG4gSZDjwC4wnmDyAHpARwAHEP/QQ7CowO6AF4BQwIjgQ0AzYG3guFA3UKcAIZAFANUQeNAW4LCgM+BgAOmgsLBoAMaACJBkoD8wwrCQYMjA9QB8YF6Q61A0IJZgBiCFsGNgTACvIIiAXWAzcLqQD9CEEKoAWzDZQI8wGXC5ICOwnOAPwKhQdfBKMLDAlCDDsGDAt0AY4IHQOnC70AQwxrDtUIZQC4D6kB4QW9DC4LjgXlDwAEpQgcD0IAIwfKATAEuQczDp4ELwrIDhgGxgDEBCIDJwxACJkBdQu/Dk4KWgGUDGsHKwADDjIMzwEEB3sMhw8CAOMGEQRrD0wGNQ1dCokP4APiDSYAvAWxAnsO6gMUDdEGKA/3BZ0NwQlsAqwKOAdtC88E0AmVCP0O2AfNAnEJ/AtGAnMKcAxoCWkPRwqNAkkLBwnRAW4HsgJ3ClEOegkbAIUKBA0SBncErgJDDzYFeg1sAxIKLwi4BIoOwwPDAvAHYA7tCuUAtQecA0MB9wdBBnkMtQgSD0gBUQorCOYCXwkxAB4LEgTMBpgPpAXxAf4MtgbgDfUDLwG9BFIOwwCZBrQN3AQEBlkDGgjwDJ4FCAFFD7IMcwWpC2wIRA3xBmQE7Q+KAuoHrw0RB/8I/wr6AXgGyA93AgwNuAoKBucJ2gu6Aa4E0wnLDiMLNwX9CwED6gGMCgAHOA3HBLcB9Q3nC94EVw72B24DqQxuBHIJCA/fAL8COgzqCt4GPAr2DDcEpAeoAdUOowBwC2gEaA6uBgoIygNEALwPBwROAWsCXQyRBeUJvgDbC7MD9wBfDvoHyAsQBRcJyABgB4sBgA1QBdcIlQwUBrgCcA24CAEPswmUDdYFVgPPC5EJvg8cBoAHEAI1CiwBQgvvDUgAMAiPA34KrAefBaYPNgKRCPwC2woxDn4I+wlMDW8H2gFNCd4CIAyJCtQNqAfjBTUL0A7bCEoHRQ7jBE8Jng/FBRwKWQSHAMgNxwY7C8YOsQgoBOgPTgIBDqoAMQeBBIEBnAZgALcEew8HAbMHUwWrAKEK5QObDDkP3AjYAREG+AlkDEoGQQ7jDC0JcQC5C10FUw8vAB8G7gvvAiEE7AX6D9UKpA3UAM4EXgkOAsYMoAklBQUDMgFfCx4N5wINCGsMIQNSDYkJ8gJLD8YEtAK8C3IArwYmCEcLlQlvDjMMHgp0A8QMbwhAC1IJHA71Ag4MqQjXDdkCpQYCBd4OhgcEA/APFgHyBMcBHgSJDkAHlANyDJQJowR+AUYPzAgtDD8BXAV7A48IVga9Dk8DxgYFAW8NogpsD1UEjQZHAA0LggGmDlkGkgdHDCUB3gk/Bi8OYAoODRMDjAXpA9AHgQLKDxkLDAdJDh8CSQTPDLUG5g73AYMF1QmRAMYLeAKkCokESgsICVQH5Av5CQMGyQjoDfQBFAilDgUH5Ao5AvwNIAo+B+AOCQ2TAeMLOQp8D4UIowMhBjEIKwIqCgkPEwc0BSAJWwLpCrUFzgNCDdMH4wG0BBkJNwFgD7sLHwA7Bd8I2gXjAMsD4wcXBrMKLAAlBDYHlAurD2UIGA1RCQoOXQGZBSENzwJiD4QDZQ37AIQKcAZmC94A2QwBBeIHRwb7Aw0AIgk5C18HZQVbAJkEcQtADnwAUAzYDaoIkQNyDekLFgTqDxAA7Q2XCA4LOQOlDysM3waWDTEKZQafDrAMnwHxDe0JMg8JDGUB/w+9CCUKqQ34AE0D9AYfBAgAAAhTDNkGaQ5dAEoIOAs+As0EyQ+ZAkQExA0vA+wJpwBiCxsPmAztBGgCtAOEDlsN3gfeAagJTgeyBOEKLwbfAWUJwgA+CJoMNwqrBPEOVgHnBa8JRgCaA1QI0AFXA4MJCwhBBIEL0wJkBRUJPg3VBI4CiAzzBxoF+QpPDh0GFAqAD5UDOgKkCcsKYQX+BlQMCQl9B50MWAm0BXEItQ9sDNAChAjnAV8KxQ9aCLoJLgYPA5IMnAXFDikDSQGvD/AEVg7zCrAFJQKfBvwHzAK+CzUHdQ1gBVAL6w77BOsNEwuVAtsGGQ2JCFIAPAs/A6oHkA5nBtkBIA/6CLMCvgz7AcMFjwu+B1IE3A44A7gNyQC3DkwFNQAaD9gKIwEaB20EjwWKDQgH8QUvDcEAFgx6AXkKqA/bA5gLBwgADc0GDQxRA14HBg/HA44NDwE4CewMGQQ0D50CLAl1DM4HhQDvBY0P7AB+DoAECQf4Dv8FAAq0ACQLrgM9DDsBkQp6BI0NxwhNDkUBwQw6Bq4BigktBLwK3wLrC5YGGAQ5Dg8CdgqODo8JNAGkCwMDhAdYBd8NxQjTBo8ANQlNAvwJOwC3CGYKWAHVDI0JTwuXDxgFWQqlAD0IpwohAckGSwRADRAJ4guBBaUJzAptAoMNyQEVDJEE5A2wCK0F1gepDjcHWwXEACQK6wT0Cp0InQ8BDNkHIAZ3DTsIsAEbCYALEA1VCEUAjgM4D4UEDwmsDv8DbwtlAgcFcQ5qDbcFRw+YBCgOdAJVBowEYwDKB18D4gY7Dh0CVAYEDqsD8w/GAcYKcQJyB2ADfQHTDNsHJwR4CXQPJQfcAkMKkw/yA4QAqgtxA+MPqQatApMNLQAwB1MCPg5UAbkJ6gTCDmoD4QaJAuUFOQw7B6oKVw3wASIKUAAtDxYImgpkAUMHIAugA1cMxQf+Cs4PdwgIDqcFzgFADG0InQR6C6MMfQUDClkIPA6aBPQOWQzECNcPSwWEC/MAmAh3BSAAIA0UArkG0Ay9CSoCggwECLwO9gNyBaUKjQPKBHwL5w/LAG8MQgrbDdYEDQ8+CSICMQUpCDAGiwxYB8sFKw1eBAsMFAPZCMUAkgabATUFfgy6AscLyAkPD5MK8wK6DhQJWQCHB8sCrAvABQYA0Ql2Bv4DrAAdBywOcwN2DK0O+AeGCzMJPw6CBGAIFgZKCm4BkgvvCI8Mfw5uCRcN8wYcA8sICAYHApoHoAAUC9wD2AzuD5gADQ66AxoL0gKjAXkJ4A9qBfcM9g7DCYkNWwMoCbQGeQHwAxkGgwAVDcIGSQJDBIIN7A5qAdcM3AdxDbsBNgulDT8KCgJuBscKaQEuBEsGPQNeARULKg/QDf8EhwMBB7cADQbbAS0IeACYBewHhw2+CogEhQ+SCJgNZgF1BmQLSASdCSYBfQ9bCFgOXAYTAD8IfALRCgMEHwhZDi4ATg/UCtwNDghXCUIFQQtcD7UJCgsOBikJuQOwCqECJA+WBXUIUwRWD0AJ5AT5DegJ1A9JDHkFTwc8AAQJAAv1DiQN1wmtD/cCPgvoDgUKLwIdDwsAzQsnA9wJhAXBB0QKyAJ8CBMMAwf5BDYKXAzPA5kLKw6sBhMFUgGwC8kFWApyBJsHoQwiAcAPYgOlAfkH6QTkADADQge7D+EECwddCSYD6wxVAKAHGwM9DdUGoAKbAEYIowlFDQcDuwboACcIGwLFBOELZwcZBZcN5ANEDAMFRgl8BsIM+gC0DkcCMw1yDk8FBw+IAqcNOgNAAWoHCgoLAkcJfAyyDzQHkAIoDeUBawbsApIF4AsICikOaQyyBksNkQ6FC5QAVQz6DQoB8QtIBogKGA4bDLkBfQhOC+EMFAXZDjME3ws=');
+    return Float32Array.from({length:4096},(_,i)=>(raw.charCodeAt(i*2)+256*raw.charCodeAt(i*2+1)+.5)/4096-.5);
   })();
+  const sinc=x=>Math.abs(x)<1e-8?1:Math.sin(Math.PI*x)/(Math.PI*x);
+  function weights(source,target){
+    const ratio=source/target,k=Math.max(1,ratio),radius=3*k;
+    return Array.from({length:target},(_,i)=>{
+      const center=(i+.5)*ratio-.5, pairs=[];let sum=0;
+      for(let j=Math.ceil(center-radius);j<=Math.floor(center+radius);j++){
+        const d=(j-center)/k,w=sinc(d)*sinc(d/3);if(!w)continue;
+        pairs.push([clamp(j,0,source-1),w]);sum+=w;
+      }
+      return pairs.map(([index,w])=>[index,w/sum]);
+    });
+  }
+  function* lanczosSteps(rgba,sw,sh,dw,dh,canceled=()=>false){
+    if(!Number.isInteger(sw)||!Number.isInteger(sh)||sw<1||sh<1||sw*sh>8000000||rgba?.length!==sw*sh*4||dw<1||dh<1||dw*dh>1000000)throw new Error('无效的重采样尺寸');
+    if(sw===dw&&sh===dh)return rgba;
+    const wx=weights(sw,dw),wy=weights(sh,dh),tmp=new Float32Array(dw*sh*3),out=new Uint8ClampedArray(dw*dh*4);
+    for(let y=0;y<sh;y++){
+      if(canceled())throw canceledError();
+      for(let x=0;x<dw;x++){
+        let r=0,g=0,b=0;
+        for(const [sx,w] of wx[x]){const j=(y*sw+sx)*4,a=rgba[j+3]/255;r+=w*(linear[rgba[j]]*a+1-a);g+=w*(linear[rgba[j+1]]*a+1-a);b+=w*(linear[rgba[j+2]]*a+1-a);}
+        const j=(y*dw+x)*3;tmp[j]=r;tmp[j+1]=g;tmp[j+2]=b;
+      }
+      if((y&31)===31)yield .6*(y+1)/sh;
+    }
+    for(let y=0;y<dh;y++){
+      if(canceled())throw canceledError();
+      for(let x=0;x<dw;x++){
+        let r=0,g=0,b=0;
+        for(const [sy,w] of wy[y]){const j=(sy*dw+x)*3;r+=w*tmp[j];g+=w*tmp[j+1];b+=w*tmp[j+2];}
+        const j=(y*dw+x)*4;out[j]=TO_SRGB[Math.round(clamp(r,0,1)*4096)];out[j+1]=TO_SRGB[Math.round(clamp(g,0,1)*4096)];out[j+2]=TO_SRGB[Math.round(clamp(b,0,1)*4096)];out[j+3]=255;
+      }
+      if((y&31)===31)yield .6+.4*(y+1)/dh;
+    }
+    return out;
+  }
+  function resizeLinear(rgba,sw,sh,dw,dh){let it=lanczosSteps(rgba,sw,sh,dw,dh),s;do{s=it.next();}while(!s.done);return s.value;}
+  function isGraphic(rgba,width,height){
+    const colors=new Set();let edges=0,compared=0;
+    for(let y=0;y<height;y+=3)for(let x=0;x<width;x+=3){const i=(y*width+x)*4;colors.add((rgba[i]>>3)*1024+(rgba[i+1]>>3)*32+(rgba[i+2]>>3));
+      if(colors.size>80)return false;
+      if(x+1<width){let j=i+4;edges+=Math.max(Math.abs(rgba[i]-rgba[j]),Math.abs(rgba[i+1]-rgba[j+1]),Math.abs(rgba[i+2]-rgba[j+2]))>55;compared++;}
+      if(y+1<height){let j=i+width*4;edges+=Math.max(Math.abs(rgba[i]-rgba[j]),Math.abs(rgba[i+1]-rgba[j+1]),Math.abs(rgba[i+2]-rgba[j+2]))>55;compared++;}
+    }
+    return colors.size<=80&&edges/Math.max(1,compared)>.018;
+  }
+
+  // 相机取样的暂定设备色板；不是仪器反射率。旧色板保留供回退和经典模式。
+  const MEASURED_COLORS=Object.freeze(["#201d2b","#aab4bb","#baaf2c","#822a26","#224687","#375d4d"]);
+  const MIX_STEPS=Object.freeze([0,.125,.3125,.4375,.5625,.6875,.875,1]);
+  // B阶梯按各行端点拟合有效覆盖率；C矩阵仅采用对称性足够的色对。保守正则化，不推断电压波形。
+  const MEASURED_CURVES=Object.freeze({"0,1":[0.0,0.0702,0.194,0.2877,0.4217,0.5737,0.8275,1.0],"0,2":[0.0,0.0846,0.2386,0.3809,0.5368,0.6794,0.8966,1.0],"2,1":[0.0,0.0715,0.1969,0.2992,0.4291,0.59,0.8248,1.0],"3,1":[0.0,0.071,0.1772,0.2531,0.3918,0.5419,0.8035,1.0],"4,1":[0.0,0.089,0.2158,0.3181,0.4387,0.5672,0.833,1.0],"5,1":[0.0,0.1148,0.2834,0.3994,0.5267,0.6393,0.8686,1.0],"2,3":[0.0,0.0,0.1389,0.3354,0.5159,0.6961,0.8793,1.0],"4,5":[0.0,0.0,0.2254,0.4539,0.6269,0.7233,0.9063,1.0],"0,3":[0.0,0.1119,0.2798,0.3918,0.5168,0.6548,0.8619,1.0],"0,4":[0.0,0.1134,0.2835,0.3969,0.5219,0.6585,0.8634,1.0],"3,4":[0.0,0.1147,0.2867,0.4014,0.5264,0.6617,0.8647,1.0],"3,5":[0.0,0.1295,0.3238,0.4533,0.5783,0.6988,0.8795,1.0]});
+  const PHOTO_MODES=Object.freeze({
+    standard:{tone:.48,wL:1,wC:1.25,edge:.60,sharpness:.18,vivid:1,protect:.65,noise:.08},
+    fine:{tone:.42,wL:1,wC:1.4,edge:.60,sharpness:.30,vivid:1,protect:.75,noise:.08},
+    art:{tone:.35,wL:.85,wC:1.9,edge:.72,sharpness:.18,vivid:1.03,protect:1,noise:.06},
+    sharp:{tone:.42,wL:.95,wC:1.55,edge:.78,sharpness:.60,vivid:1,protect:.85,noise:.07},
+    portrait:{tone:.60,wL:1.1,wC:1.2,edge:.50,sharpness:.12,vivid:.96,protect:.50,noise:.06},
+    vivid:{tone:.35,wL:.85,wC:1.95,edge:.70,sharpness:.23,vivid:1.10,protect:.95,noise:.06},
+    text:{tone:0,wL:1,wC:1.6,edge:1,sharpness:0,vivid:1,protect:1,noise:0}
+  });
+  function effectiveMix(a,b,t,measured=true){
+    let curve=measured?MEASURED_CURVES[a+','+b]:null,reverse=false;
+    if(!curve&&measured){curve=MEASURED_CURVES[b+','+a];reverse=!!curve;}
+    if(!curve)return t;
+    let x=reverse?1-t:t,k=0;while(k<6&&x>MIX_STEPS[k+1])k++;
+    const f=curve[k]+(curve[k+1]-curve[k])*(x-MIX_STEPS[k])/(MIX_STEPS[k+1]-MIX_STEPS[k]);
+    return reverse?1-f:f;
+  }
+  let recipeCache;
+  function recipesFor(inks,mode,measured,n){
+    const key=inks.map(i=>i.css).join(',')+'|'+JSON.stringify(mode)+'|'+measured+'|'+n;
+    if(recipeCache?.key===key)return recipeCache;
+    const recipes=[],pure=inks.map(i=>toLab(...i.lin));
+    for(let a=0;a<6;a++)for(let b=a;b<6;b++){
+      if(a===b){recipes.push({a,b,t:0,lab:pure[a]});continue;}
+      for(let k=1;k<32;k++){
+        const t=k/32,f=effectiveMix(a,b,t,measured),rgb=inks[a].lin.map((v,c)=>((1-f)*v**(1/n)+f*inks[b].lin[c]**(1/n))**n);
+        recipes.push({a,b,t,lab:toLab(...rgb)});
+      }
+    }
+    // 在源图色相约束下寻找可表现的两色组合。索引只作初筛，逐像素再细化。
+    const size=32,table=new Uint16Array(size**3),second=new Uint16Array(size**3);
+    const distance=(l,A,B,r)=>{
+      const C=Math.hypot(A,B),q=r.lab, Q=Math.hypot(q[1],q[2]);
+      const chroma=clamp((C-.035)/.12,0,1),white=(r.a===1?1-r.t:r.b===1?r.t:0),black=(r.a===0?1-r.t:r.b===0?r.t:0);
+      let d=mode.wL*(l-q[0])**2+mode.wC*((A-q[1])**2+(B-q[2])**2);
+      // 仅惩罚饱和色的非必要白点，深彩色仍允许适量黑点。
+      d+=mode.protect*chroma*(white*.035+black*.009*clamp((l-.25)/.35,0,1));
+      if(C>.045&&Q>.02)d+=mode.protect*chroma*.025*(1-clamp((A*q[1]+B*q[2])/(C*Q),-1,1));
+      return d;
+    };
+    // 按感知空间L,a,b建表，不把相机 RGB 当目标显示空间。
+    for(let l=0;l<size;l++)for(let a=0;a<size;a++)for(let b=0;b<size;b++){
+      const L=l/31,A=a/31*.8-.4,B=b/31*.8-.4;let d=Infinity,d2=Infinity,k=0,k2=0;
+      for(let i=0;i<recipes.length;i++){const v=distance(L,A,B,recipes[i]);if(v<d){d2=d;k2=k;d=v;k=i;}else if(v<d2){d2=v;k2=i;}}
+      const j=(l*32+a)*32+b;table[j]=k;second[j]=k2;
+    }
+    return recipeCache={key,recipes,pure,table,second,distance};
+  }
+  function* quantizeMeasured(rgba,o){
+    const {width,height}=logicalSize(),size=width*height;if(rgba?.length!==size*4)throw new Error('裁剪图尺寸必须匹配屏幕');
+    const colors=Array.isArray(o.colors)&&o.colors.length===6&&o.colors.every(c=>/^#[0-9a-f]{6}$/i.test(c))?o.colors:MEASURED_COLORS;
+    const inks=buildPalette(colors),measured=colors.every((v,i)=>v.toLowerCase()===MEASURED_COLORS[i]);
+    const base=PHOTO_MODES[o.engine]||PHOTO_MODES.fine,mode={...base};
+    for(const k of ['tone','wL','wC','edge','sharpness','vivid','noise'])if(o[k]!=null&&o[k]!==''&&Number.isFinite(Number(o[k])))mode[k]=clamp(Number(o[k]),k==='wL'||k==='wC'?.1:0,k==='wL'||k==='wC'||k==='vivid'?2:k==='noise'?.25:1);
+    const flat=o.engine==='text'||o.style==='flat'||(o.autoGraphic!==false&&isGraphic(rgba,width,height)),n=clamp(Number(o.dotGain??1),1,2);
+    const cfg=o.adjust||{},exp=2**((cfg.exposure||0)/50),contrast=1+(cfg.contrast||0)/100,sat=1+(cfg.saturation||0)/100;
+    const L=new Float32Array(size),A=new Float32Array(size),B=new Float32Array(size),ids=new Uint8Array(size),preview=new Uint8ClampedArray(size*4);
+    const black=toLab(...inks[0].lin)[0],white=toLab(...inks[1].lin)[0];
+    for(let y=0;y<height;y++){
+      if(o.canceled?.())throw canceledError();for(let x=0;x<width;x++){
+        const i=y*width+x,j=i*4,alpha=rgba[j+3]/255;let r=linear[rgba[j]]*alpha+1-alpha,g=linear[rgba[j+1]]*alpha+1-alpha,b=linear[rgba[j+2]]*alpha+1-alpha;
+        const lum=luma(r,g,b),m=clamp((lum*exp-.25)*contrast+.25+(cfg.brightness||0)/220+(cfg.shadows||0)/100*.45*(1-lum)**2+(cfg.highlights||0)/100*.45*lum*lum,0,1);
+        const q=toLab(clamp(m+(r-lum)*sat,0,1),clamp(m+(g-lum)*sat,0,1),clamp(m+(b-lum)*sat,0,1));
+        // 亮度软压缩到面板范围；保留高饱和色相，不把高亮黄直接推入白色。
+        L[i]=flat?q[0]:q[0]+mode.tone*(black+(white-black)*q[0]-q[0]);A[i]=o.gray?0:q[1]*mode.vivid;B[i]=o.gray?0:q[2]*mode.vivid;
+      }if((y&31)===31)yield .2*(y+1)/height;
+    }
+    const model=flat?{pure:inks.map(i=>toLab(...i.lin))}:recipesFor(inks,mode,measured,measured?1:n);const {recipes,pure,table,second,distance}=model;
+    const at=(x,y)=>L[clamp(y,0,height-1)*width+clamp(x,0,width-1)];
+    for(let y=0;y<height;y++){
+      if(o.canceled?.())throw canceledError();for(let x=0;x<width;x++){
+        const i=y*width+x,l=L[i],a=A[i],b=B[i],left=at(x-1,y),right=at(x+1,y),up=at(x,y-1),down=at(x,y+1),grad=Math.hypot(right-left,down-up);
+        const target=flat?l:clamp(l+clamp((l-(left+right+up+down)*.25)*mode.sharpness,-.035,.035),0,1);
+        const neutral=o.gray||Math.hypot(a,b)<.018;let chosen=0;
+        if(flat){let best=Infinity;for(let k=0;k<(neutral?2:6);k++){const q=pure[k],d=(target-q[0])**2+mode.wC*((a-q[1])**2+(b-q[2])**2);if(d<best){best=d;chosen=k;}}}
+        else if(neutral){ // 中性区域专用黑白响应，避免蓝紫/青色杂点。
+          const f=clamp((target-black)/(white-black||1),0,1);const q=fromLab(black+(white-black)*f,0,0);const targetY=luma(...q),dY=inks[1].luminance-inks[0].luminance;let t=clamp((targetY-inks[0].luminance)/(dY||1),0,1),lo=0,hi=1;
+          for(let k=0;k<10;k++){const m=(lo+hi)/2,f=effectiveMix(0,1,m,measured);
+            const yn=measured?f:(((1-f)*inks[0].luminance**(1/n)+f*inks[1].luminance**(1/n))**n-inks[0].luminance)/(dY||1);if(yn<t)lo=m;else hi=m;}
+          let duty=(lo+hi)/2;const amount=clamp(Number(o.strength??100)/100,0,1);duty=(duty<.5?0:1)+(duty-(duty<.5?0:1))*amount;
+          chosen=threshold[(y&63)*64+(x&63)]+.5<duty?1:0;
+        }else{
+          const u=[clamp(Math.round(target*31),0,31),clamp(Math.round((a+.4)/.8*31),0,31),clamp(Math.round((b+.4)/.8*31),0,31)],idx=(u[0]*32+u[1])*32+u[2];
+          let best=Infinity,recipe=recipes[table[idx]];const candidates=[table[idx],second[idx]];
+          // 邻近格补充候选，减小32³查表边界的色阶突变。
+          for(const [axis,stride] of [[0,1024],[1,32],[2,1]])for(const sign of [-1,1])if(u[axis]+sign>=0&&u[axis]+sign<32)candidates.push(table[idx+sign*stride]);
+          for(const k of candidates){for(let j=Math.max(0,k-1);j<=Math.min(recipes.length-1,k+1);j++){const r=recipes[j],d=distance(target,a,b,r);if(d<best){best=d;recipe=r;}}}
+          let t=recipe.t;
+          // 边缘减少点阵覆盖扰动。强度0代表纯色近邻；默认100保留配比。
+          const mix=clamp(Number(o.strength??100)/100,0,1),edge=clamp(grad/.25,0,1)*mode.edge;
+          t=(t<.5?0:1)+(t-(t<.5?0:1))*mix;
+          const rank=threshold[(y&63)*64+(x&63)]+.5;
+          const jitter=(threshold[((y+19)&63)*64+((x+37)&63)])*mode.noise*(1-edge);
+          chosen=rank<clamp(t+jitter,0,1)?recipe.b:recipe.a;
+        }
+        ids[i]=inks[chosen].id;preview.set(inks[chosen].rgb,i*4);preview[i*4+3]=255;
+      }if((y&15)===15)yield .2+.8*(y+1)/height;
+    }return {ids,preview,graphic:flat};
+  }
 
   function* quantizeV2(rgba,o) {
-    const {width,height}=logicalSize(), size=width*height;
-    if(rgba?.length!==size*4) throw new Error('裁剪图尺寸必须匹配屏幕');
-    const inks=buildPalette(o.colors || PANEL_COLORS);
-    const gamut=gamutFor(inks), labs=inks.map(i=>toLab(...i.lin));
-    const input=new Float32Array(size*3), hist=new Uint32Array(256);
-    const preset=o.engine || 'fine', quality=o.quality||'best';
-    const settings=o.adjust||{};
-    const hi=(settings.highlights||0)/100, sh=(settings.shadows||0)/100;
-    const exp=2**((settings.exposure||0)/50);
-    const brightness=(settings.brightness||0)/220;
-    const contrast=1+(settings.contrast||0)/100;
-    const saturation=1+(settings.saturation||0)/100;
-    for(let y=0;y<height;y++){
-      if(o.canceled?.()) throw canceledError();
-      for(let x=0;x<width;x++){
-        const i=y*width+x,k=i*4,j=i*3,alpha=rgba[k+3]/255;
-        const sensor=[0,1,2].map(c=>linear[rgba[k+c]]*alpha+1-alpha);
-        let l=luma(...sensor);
-        const mapped=clamp((l*exp-.25)*contrast+.25+brightness+sh*.45*(1-l)**2+hi*.45*l*l,0,1);
-        for(let c=0;c<3;c++) input[j+c]=clamp(mapped+(sensor[c]-l)*saturation,0,1);
-        hist[Math.round(mapped*255)]++;
-      }
-      if((y&31)===31) yield .2*(y+1)/height;
-    }
-    const percentile=q=>{let sum=0;for(let i=0;i<256;i++){sum+=hist[i];if(sum>=q*size)return i/255;}return 1;};
-    const low=percentile(.01),high=percentile(.99);
-    const black=inks[0].luminance, white=inks[1].luminance;
-    const typ=o.tone==='off'?0:o.tone==null||o.tone==='auto'?.82:clamp(Number(o.tone),0,1);
-    const n=clamp(Number(o.dotGain ?? 1),1,2);
-    const domain=inks.map(ink=>ink.lin.map(v=>v**(1/n)));
-    const rows=Array.from({length:3},()=>new Float32Array((width+4)*3));
-    const ids=new Uint8Array(size),preview=new Uint8ClampedArray(size*4);
-    const taps=KERNELS[o.algorithm]||KERNELS.floyd;
-    const weight=taps.reduce((sum,t)=>sum+t[2],0);
-    const noise=quality==='fast'?0:Number(o.noise??(preset==='sharp'?.08:.16));
-    const edge=quality==='best'?Number(o.edge??.6):0;
-    const vivid=Number(o.vivid??(preset==='vivid'?1.28:1));
-    const sharpen=Number(o.sharpness??(preset==='sharp'?.6:.35));
-    const local=Number(o.localContrast??(preset==='vivid'?.3:.4));
-    const wl=Number(o.wL??1),wc=Number(o.wC??.7);
-    const at=(x,y)=>{const j=(clamp(y,0,height-1)*width+clamp(x,0,width-1))*3;return luma(input[j],input[j+1],input[j+2]);};
+    const {width,height}=logicalSize(),size=width*height;
+    if(rgba?.length!==size*4)throw new Error('裁剪图尺寸必须匹配屏幕');
+    const colors=Array.isArray(o.colors)&&o.colors.length===6&&o.colors.every(c=>/^#[0-9a-f]{6}$/i.test(c))?o.colors:PANEL_COLORS;
+    const inks=buildPalette(colors),labs=inks.map(i=>toLab(...i.lin)),gamut=gamutFor(inks);
+    const hull=sixInkHull(o.style,inks), projected=new Float64Array(3);
+    const diffusion=clamp(Number(o.strength??100),0,100)/100,cap=clamp(Number(o.errorCap??.55),.05,1);
+    const input=new Float32Array(size*3),L=new Float32Array(size),labsIn=new Float32Array(size*2);
+    const preset=o.engine||'fine',settings=o.adjust||{},exp=2**((settings.exposure||0)/50),contrast=1+(settings.contrast||0)/100;
+    const saturation=1+(settings.saturation||0)/100,hi=(settings.highlights||0)/100,sh=(settings.shadows||0)/100;
+    const typ=o.tone==='off'?0:clamp(Number(o.tone??.35),0,1), black=inks[0].luminance,white=inks[1].luminance;
+    const flat=o.style==='flat'||(o.autoGraphic!==false&&isGraphic(rgba,width,height));
+    const vivid=Number(o.vivid??(preset==='vivid'?1.18:1));
     for(let y=0;y<height;y++){
       if(o.canceled?.())throw canceledError();
-      const dir=y&1?-1:1;
+      for(let x=0;x<width;x++){
+        const i=y*width+x,k=i*4,j=i*3,a=rgba[k+3]/255;
+        let r=linear[rgba[k]]*a+1-a,g=linear[rgba[k+1]]*a+1-a,b=linear[rgba[k+2]]*a+1-a,l=luma(r,g,b);
+        const mapped=clamp((l*exp-.25)*contrast+.25+(settings.brightness||0)/220+sh*.45*(1-l)**2+hi*.45*l*l,0,1);
+        const t=flat?mapped:mapped+typ*(black+(white-black)*mapped-mapped);
+        r=clamp(t+(r-l)*saturation,0,1);g=clamp(t+(g-l)*saturation,0,1);b=clamp(t+(b-l)*saturation,0,1);
+        if(o.gray)r=g=b=t;
+        const lab=toLab(r,g,b);L[i]=lab[0];labsIn[i*2]=lab[1]*vivid;labsIn[i*2+1]=lab[2]*vivid;
+        input[j]=r;input[j+1]=g;input[j+2]=b;
+      }
+      if((y&31)===31)yield .2*(y+1)/height;
+    }
+    const n=clamp(Number(o.dotGain??1),1,2),domain=inks.map(ink=>ink.lin.map(v=>v**(1/n))),ids=new Uint8Array(size),preview=new Uint8ClampedArray(size*4);
+    const rows=Array.from({length:3},()=>new Float32Array((width+4)*3)),taps=KERNELS[o.algorithm]||KERNELS.floyd,weight=taps.reduce((s,t)=>s+t[2],0);
+    const strength=clamp(Number(o.sharpness??(preset==='sharp'?.6:.35)),0,1),edge=clamp(Number(o.edge??.6),0,1),wl=clamp(Number(o.wL??1),.1,2),wc=clamp(Number(o.wC??1.5),.1,2);
+    const noise=clamp(Number(o.noise??(preset==='sharp'?.10:.14)),0,.25),minDist=Array.from({length:5},(_,k)=>{
+      const candidates=TETRA[k]||[0,1,2,3,4,5];let min=Infinity;for(let a=0;a<candidates.length;a++)for(let b=0;b<a;b++)min=Math.min(min,Math.hypot(...labs[candidates[a]].map((v,c)=>v-labs[candidates[b]][c])));return Number.isFinite(min)?min:0;});
+    const at=(x,y)=>L[clamp(y,0,height-1)*width+clamp(x,0,width-1)];
+    const all=[0,1,2,3,4,5],mono=[0,1];
+    for(let y=0;y<height;y++){
+      if(o.canceled?.())throw canceledError();const dir=o.serpentine!==false&&(y&1)?-1:1;
       for(let step=0;step<width;step++){
         const x=dir===1?step:width-1-step,i=y*width+x,j=i*3,e=(x+2)*3;
-        const l=at(x,y), left=at(x-1,y),right=at(x+1,y),up=at(x,y-1),down=at(x,y+1);
-        const base=(left+right+up+down)/4;
-        const grad=Math.hypot(right-left,down-up);
-        const z=high-low>.12?clamp((l-low)/(high-low),0,1):l;
-        const knee=z*z*(3-2*z);
-        const toned=clamp(l+typ*(black+(white-black)*(.87*z+.13*knee)-l)
-          +clamp((l-base)*(sharpen*.19+local*.08),-.025,.025),0,1);
-        let [L,a,b]=toLab(input[j]+toned-l,input[j+1]+toned-l,input[j+2]+toned-l);
-        const hue=Math.atan2(b,a)*180/Math.PI;
-        const skin=o.skin!==false&&hue>30&&hue<80&&Math.hypot(a,b)>.025&&L>.42&&L<.86;
-        const sat=skin?1+(vivid-1)*.25:vivid;
-        a*=sat;b*=sat;
-        L=clamp(L,labs[0][0],labs[1][0]);
-        let rgb=fromLab(L,a,b);
-        let tetra=gamut.locate(...rgb);
-        if(tetra<0&&!o.gray){
-          // 沿同亮度的黑白轴压缩色度；非中性校准色板仍存在可用轴。
-          const t=clamp((L-labs[0][0])/(labs[1][0]-labs[0][0]||1),0,1);
-          const axis=inks[0].lin.map((v,c)=>v+t*(inks[1].lin[c]-v));
-          const axisLab=toLab(...axis);
-          let bottom=0,top=1, best=axis;
-          for(let k=0;k<7;k++){
-            const f=(bottom+top)/2;
-            const probe=fromLab(axisLab[0],axisLab[1]+(a-axisLab[1])*f,axisLab[2]+(b-axisLab[2])*f);
-            if(gamut.locate(...probe)>=0){bottom=f;best=probe;}else top=f;
+        const l=L[i],left=at(x-1,y),right=at(x+1,y),up=at(x,y-1),down=at(x,y+1),grad=Math.hypot(right-left,down-up);
+        const blur=.36*l+.12*(left+right+up+down)+.04*(at(x-1,y-1)+at(x+1,y-1)+at(x-1,y+1)+at(x+1,y+1));
+        const sharp=flat?l:clamp(l+clamp((l-blur)*strength,-.035,.035),Math.max(0,Math.min(l,left,right,up,down)-.008),Math.min(1,Math.max(l,left,right,up,down)+.008));
+        let rgb=(strength||vivid!==1)&&!flat?fromLab(sharp,labsIn[i*2],labsIn[i*2+1]):[input[j],input[j+1],input[j+2]];
+        rgb=rgb.map(v=>clamp(v,0,1));
+        // 先投影到可实现的线性光色域，再扩散残差；灰度和纯色图形保持原路径。
+        const neutral=o.gray||Math.max(...rgb)-Math.min(...rgb)<.018;
+        if(!flat&&!neutral&&hull.faces.length){
+          // 对有明确色相的暗色适度向可显示的同色墨靠拢，避免大面积绿色/蓝色被黑墨吞没。
+          const lab=toLab(...rgb),chroma=Math.hypot(lab[1],lab[2]);
+          if(chroma>.035){
+            let anchor=2,similarity=-1;
+            for(let k=2;k<6;k++){const q=labs[k],c=Math.hypot(q[1],q[2]);if(c<.01)continue;const cosine=(lab[1]*q[1]+lab[2]*q[2])/(chroma*c);if(cosine>similarity){similarity=cosine;anchor=k;}}
+            if(similarity>.85&&lab[0]<labs[anchor][0]){const mix=.45*clamp((chroma-.035)/.055,0,1)*clamp((similarity-.85)/.15,0,1);rgb=rgb.map((v,c)=>v+(inks[anchor].lin[c]-v)*mix);}
           }
-          rgb=best;tetra=gamut.locate(...rgb);
-        }
-        if(o.gray)rgb=[toned,toned,toned];
-        const nearAxis=o.gray||Math.max(...rgb)-Math.min(...rgb)<.026;
-        const value=rgb.map((v,c)=>clamp(v,0,1)**(1/n)+rows[0][e+c]);
+          projectSixColor(rgb[0],rgb[1],rgb[2],hull,projected);rgb=Array.from(projected,v=>clamp(v,0,1));}
+        const u=rgb.map(v=>Math.round(v*31)),index=(u[0]*32+u[1])*32+u[2];
+        let tetra=gamut.table[index];if(tetra<0)tetra=gamut.locate(...rgb);
+        const cand=neutral?mono:flat?all:(TETRA[tetra]||all);
+        const value=rgb.map((v,c)=>v**(1/n)+(flat?0:rows[0][e+c]));
         const query=toLab(...value.map(v=>clamp(v,0,1)**n));
-        if(tetra<0){
-          const u=rgb.map(v=>Math.round(clamp(v,0,1)*31));
-          tetra=gamut.table[(u[0]*32+u[1])*32+u[2]];
-        }
-        const candidates=nearAxis?[0,1]:TETRA[tetra]||[0,1,2,3,4,5];
-        query[0]+=threshold[(y&63)*64+(x&63)]*noise*.16/(1+grad*8);
-        let best=candidates[0],cost=Infinity;
-        for(const k of candidates){
-          const q=labs[k], d=wl*(query[0]-q[0])**2+wc*((query[1]-q[1])**2+(query[2]-q[2])**2)
-            +(skin&&(k===4||k===5)?.010:0);
-          if(d<cost){cost=d;best=k;}
-        }
-        ids[i]=inks[best].id;
-        preview.set(inks[best].rgb,i*4);preview[i*4+3]=255;
-        const keep=1-clamp(grad/.24,0,1)*edge;
-        for(let c=0;c<3;c++){
-          const err=clamp(value[c]-domain[best][c],-.45,.45)*keep/weight;
-          for(const [dx,dy,w] of taps)rows[dy][e+dir*dx*3+c]+=err*w;
+        if(!flat&&!neutral)query[0]+=threshold[(y&63)*64+(x&63)]*noise*minDist[tetra>=0?tetra:4]/(1+grad*10);
+        let best=cand[0],cost=Infinity;
+        for(const k of cand){const q=labs[k],d=wl*(query[0]-q[0])**2+wc*((query[1]-q[1])**2+(query[2]-q[2])**2);if(d<cost){cost=d;best=k;}}
+        ids[i]=inks[best].id;preview.set(inks[best].rgb,i*4);preview[i*4+3]=255;
+        if(!flat){const keep=1-clamp(grad/.30,0,1)*edge;
+          for(let c=0;c<3;c++){const err=clamp(value[c]-domain[best][c],-cap,cap)*keep*diffusion/weight;for(const [dx,dy,w] of taps)rows[dy][e+dir*dx*3+c]+=err*w;}
         }
       }
-      const row=rows.shift();row.fill(0);rows.push(row);
-      if((y&15)===15)yield .2+.8*(y+1)/height;
+      const row=rows.shift();row.fill(0);rows.push(row);if((y&15)===15)yield .2+.8*(y+1)/height;
     }
-    return {ids,preview};
+    return {ids,preview,graphic:flat};
   }
 
   // 从稳定的经典结果出发，仅在源图平坦区抑制孤立的异色墨点。
@@ -462,7 +578,13 @@
     if(options.engine==='clean') return yield* quantizeClean(rgba,options);
     if(!options.engine||options.engine==='legacy')
       return yield* quantizeLegacy(rgba,options);
-    return yield* quantizeV2(rgba,options);
+    const {width,height}=logicalSize();
+    if(options.sourceWidth&&options.sourceHeight&&(options.sourceWidth!==width||options.sourceHeight!==height)){
+      const resize=lanczosSteps(rgba,options.sourceWidth,options.sourceHeight,width,height,options.canceled);
+      let step=resize.next();while(!step.done){yield step.value*.25;step=resize.next();}rgba=step.value;
+      const run=(options.engine==='v2'?quantizeV2:quantizeMeasured)(rgba,options);step=run.next();while(!step.done){yield .25+step.value*.75;step=run.next();}return step.value;
+    }
+    return yield* (options.engine==='v2'?quantizeV2:quantizeMeasured)(rgba,options);
   }
 
   function quantize(rgba, options) {
@@ -475,7 +597,7 @@
     if (typeof window !== 'undefined' && typeof Worker !== 'undefined') {
       try {
         return await new Promise((resolve, reject) => {
-          const worker = new Worker('/eink_worker.js');
+          const worker = new Worker('/eink_worker.js?v=202612021');
           const finish = (fn, value) => { worker.terminate(); fn(value); };
           worker.onerror = event => { event.preventDefault(); finish(reject, new Error('Worker 无法处理图片')); };
           worker.onmessage = ({data}) => {
@@ -625,6 +747,6 @@
     return completed;
   }
   return Object.freeze({ WIDTH, HEIGHT, FRAME_BYTES, FORMAT, COLORS,
-    setPanelRotation, quantize, quantizeAsync, quantizeSteps, toLab, fromLab, PANEL_COLORS, checksum, makeFrame,
-    previewIds, composeRegion, verifyBaseline, sendFrame, waitForJob, clearScreen });
+    setPanelRotation, quantize, quantizeAsync, quantizeSteps, toLab, fromLab, PANEL_COLORS, MEASURED_COLORS, PHOTO_MODES, effectiveMix, checksum, makeFrame,
+    previewIds, composeRegion, verifyBaseline, sendFrame, waitForJob, clearScreen, resizeLinear, isGraphic, gamutCoverage:colors=>{const g=gamutFor(buildPalette(colors||PANEL_COLORS));return g.table.slice();} });
 });

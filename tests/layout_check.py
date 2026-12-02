@@ -47,6 +47,7 @@ typedef int SemaphoreHandle_t;
 #define xSemaphoreTake(...) ((void)0)
 #define xSemaphoreGive(...) ((void)0)
 #define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
 typedef struct {unsigned day;} quote_state_t;
 static quote_state_t quote_state;
 static int scenario;
@@ -57,23 +58,15 @@ static bool wifi_mgr_is_sta_up(void) {return false;}
     declarations += without_includes((DASH / "dashboard.h").read_text(encoding="utf8"))
     declarations += without_includes((DASH / "page_data.h").read_text(encoding="utf8"))
     preamble, rest = src.split("void dashboard_quote_init(void)", 1)
-    preamble = re.sub(r'^#include "(?!(?:glyphs|native_glyphs|dashboard_layout)[.])[^"]+"\s*$', '', preamble, flags=re.M)
-    preamble = re.sub(r'^extern const (?:quote_glyph_t|uint8_t) quote_font_.*;$', '', preamble, flags=re.M)
-    font = next(MAIN.rglob("quote_font.bin")).read_bytes()
-    words = [int.from_bytes(font[i:i+2], "little") for i in range(0, len(font), 2)]
-    rows = ["{%d,{%s}}" % (words[i], ",".join(str(n) for n in words[i+1:i+17]))
-            for i in range(0, len(words), 17)]
-    preamble = preamble.replace("static const uint16_t *find_glyph",
-        "static const quote_glyph_t quote_font_start[] = {" + ",\n".join(rows) +
-        "};\n#define quote_font_end ((const uint8_t *)(quote_font_start + sizeof(quote_font_start)/sizeof(*quote_font_start)))\n"
-        "static const uint16_t *find_glyph")
+    preamble = re.sub(r'^#include "(?!(?:native_font|dashboard_layout)[.])[^"]+"\s*$', '', preamble, flags=re.M)
+    font = (DASH / "native_font.bin").read_bytes()
     renderer = rest[rest.index("static void clipped_text"):rest.index("static uint8_t panel_pixel")]
     ui = (MAIN / "screen_ui/screen_ui.c").read_text(encoding="utf8")
-    qr_render = ui[ui.index("#define FONT_W"):ui.index("static uint8_t qr_pair_byte")]
+    qr_render = ui[ui.index("typedef struct {"):ui.index("static uint8_t qr_pair_byte")]
     qr_render += ui[ui.index("static void place_qr"):ui.index("static esp_err_t show_qr")]
     qr_render = (qr_render.replace("paint_column", "paint_qr_column")
                  .replace("s_stream", "qr_preview_stream"))
-    qr = '#include "qrcode.h"\nstatic bool s_wifi_qr;\nstatic const char *s_wifi_status;\n' + qr_render
+    qr = '#include "qrcode.h"\nstatic bool s_wifi_qr;\n' + qr_render
     with TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         unit = tmp / "layout.c"
@@ -81,8 +74,9 @@ static bool wifi_mgr_is_sta_up(void) {return false;}
         harness = Path(__file__).with_suffix(".inc").read_text(encoding="utf-8-sig")
         unit.write_text(declarations + preamble + qr + harness + renderer +
                         "\nint main(void) {return preview();}\n", encoding="utf8")
+        (tmp / "font.c").write_text('#include <stddef.h>\n#include <stdint.h>\nconst uint8_t hlf_host_blob[]={'+','.join(map(str,font))+'};\nconst size_t hlf_host_size=sizeof(hlf_host_blob);\n')
         subprocess.run(args.cc + ["-std=c11", "-O2", "-I", str(DASH), "-I", str(MAIN / "qrcode"),
-                                   str(unit), str(MAIN / "qrcode/qrcode.c"), "-o", str(exe)], check=True)
+                                   "-DHLF_HOST", "-DHL_LAYOUT_DEBUG", str(unit), str(DASH / "native_font.c"), str(tmp / "font.c"), str(MAIN / "qrcode/qrcode.c"), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], cwd=tmp, check=True)
         OUT.mkdir(parents=True, exist_ok=True)
         # 通用设备近似色。个体面板的校准文件在设备上独立保存。

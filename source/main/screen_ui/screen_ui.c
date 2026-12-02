@@ -8,52 +8,10 @@
 #include "qrcode.h"
 #include "screen_driver.h"
 #include "wifi_mgr.h"
+#include "native_font.h"
 
 static const char *TAG = "screen_ui";
 static bool s_wifi_qr;
-static const char *s_wifi_status;
-
-static void snapshot_wifi_status(void)
-{
-    s_wifi_status = !s_wifi_qr ? NULL : wifi_mgr_internet_confirmed() ? "Internet OK" :
-        wifi_mgr_is_sta_up() ? "Router connected" : "Device hotspot";
-}
-
-#define FONT_W  5
-#define FONT_H  7
-/* 5x7 列优先，bit0=顶行。覆盖 URL 常用字符。 */
-static const uint8_t k_font[96][5] = {
-    {0,0,0,0,0}, {0,0,0x5F,0,0}, {0,7,0,7,0}, {0x14,0x7F,0x14,0x7F,0x14},
-    {0x24,0x2A,0x7F,0x2A,0x12}, {0x23,0x13,0x08,0x64,0x62}, {0x36,0x49,0x55,0x22,0x50},
-    {0,5,3,0,0}, {0,0x1C,0x22,0x41,0}, {0,0x41,0x22,0x1C,0}, {0x14,8,0x3E,8,0x14},
-    {8,8,0x3E,8,8}, {0,0x50,0x30,0,0}, {8,8,8,8,8}, {0,0x60,0x60,0,0},
-    {0x20,0x10,8,4,2}, {0x3E,0x51,0x49,0x45,0x3E}, {0,0x42,0x7F,0x40,0},
-    {0x42,0x61,0x51,0x49,0x46}, {0x21,0x41,0x45,0x4B,0x31}, {0x18,0x14,0x12,0x7F,0x10},
-    {0x27,0x45,0x45,0x45,0x39}, {0x3C,0x4A,0x49,0x49,0x30}, {1,0x71,9,5,3},
-    {0x36,0x49,0x49,0x49,0x36}, {6,0x49,0x49,0x29,0x1E}, {0,0x36,0x36,0,0},
-    {0,0x56,0x36,0,0}, {8,0x14,0x22,0x41,0}, {0x14,0x14,0x14,0x14,0x14},
-    {0,0x41,0x22,0x14,8}, {2,1,0x51,9,6}, {0x32,0x49,0x79,0x41,0x3E},
-    {0x7E,0x11,0x11,0x11,0x7E}, {0x7F,0x49,0x49,0x49,0x36}, {0x3E,0x41,0x41,0x41,0x22},
-    {0x7F,0x41,0x41,0x22,0x1C}, {0x7F,0x49,0x49,0x49,0x41}, {0x7F,9,9,9,1},
-    {0x3E,0x41,0x49,0x49,0x7A}, {0x7F,8,8,8,0x7F}, {0,0x41,0x7F,0x41,0},
-    {0x20,0x40,0x41,0x3F,1}, {0x7F,8,0x14,0x22,0x41}, {0x7F,0x40,0x40,0x40,0x40},
-    {0x7F,2,0x0C,2,0x7F}, {0x7F,4,8,0x10,0x7F}, {0x3E,0x41,0x41,0x41,0x3E},
-    {0x7F,9,9,9,6}, {0x3E,0x41,0x51,0x21,0x5E}, {0x7F,9,0x19,0x29,0x46},
-    {0x46,0x49,0x49,0x49,0x31}, {1,1,0x7F,1,1}, {0x3F,0x40,0x40,0x40,0x3F},
-    {0x1F,0x20,0x40,0x20,0x1F}, {0x3F,0x40,0x38,0x40,0x3F}, {0x63,0x14,8,0x14,0x63},
-    {7,8,0x70,8,7}, {0x61,0x51,0x49,0x45,0x43}, {0,0x7F,0x41,0x41,0},
-    {2,4,8,0x10,0x20}, {0,0x41,0x41,0x7F,0}, {4,2,1,2,4}, {0x40,0x40,0x40,0x40,0x40},
-    {0,1,2,4,0}, {0x20,0x54,0x54,0x54,0x78}, {0x7F,0x48,0x44,0x44,0x38},
-    {0x38,0x44,0x44,0x44,0x20}, {0x38,0x44,0x44,0x48,0x7F}, {0x38,0x54,0x54,0x54,0x18},
-    {8,0x7E,9,1,2}, {0x0C,0x52,0x52,0x52,0x3E}, {0x7F,8,4,4,0x78},
-    {0,0x44,0x7D,0x40,0}, {0x20,0x40,0x44,0x3D,0}, {0x7F,0x10,0x28,0x44,0},
-    {0,0x41,0x7F,0x40,0}, {0x7C,4,0x18,4,0x78}, {0x7C,8,4,4,0x78},
-    {0x38,0x44,0x44,0x44,0x38}, {0x7C,0x14,0x14,0x14,8}, {8,0x14,0x14,0x18,0x7C},
-    {0x7C,8,4,4,8}, {0x48,0x54,0x54,0x54,0x20}, {4,0x3F,0x44,0x40,0x20},
-    {0x3C,0x40,0x40,0x20,0x7C}, {0x1C,0x20,0x40,0x20,0x1C}, {0x3C,0x40,0x30,0x40,0x3C},
-    {0x44,0x28,0x10,0x28,0x44}, {0x0C,0x50,0x50,0x50,0x3C}, {0x44,0x64,0x54,0x4C,0x44},
-    {0,8,0x36,0x41,0}, {0,0,0x7F,0,0}, {0,0x41,0x36,8,0}, {8,4,8,0x10,8}, {0,0,0,0,0},
-};
 
 typedef struct {
     uint8_t modules[QR_MAX_SIZE * QR_MAX_SIZE];
@@ -74,49 +32,38 @@ static int ui_width=SCREEN_WIDTH, ui_height=SCREEN_HEIGHT;
 static unsigned ui_rotation;
 static char saved_title[48], saved_url[96], saved_ssid[48];
 
-static int font_index(char c)
+static unsigned ui_code(const char **input)
 {
-    if (c < 32 || c > 126) {
-        return 0;
-    }
-    return c - 32;
+    const unsigned char *p=(const unsigned char *)*input;
+    unsigned result=*p++;
+    if(result>=0xc2&&result<=0xdf&&(p[0]&0xc0)==0x80){result=((result&31)<<6)|(*p++&63);}
+    else if(result>=0xe0&&result<=0xef&&p[0]&&(p[0]&0xc0)==0x80&&p[1]&&(p[1]&0xc0)==0x80){
+        result=((result&15)<<12)|((p[0]&63)<<6)|(p[1]&63);p+=2;
+        if(result<0x800||(result>=0xd800&&result<=0xdfff))result=0xfffd;
+    }else if(result>=0xf0&&result<=0xf4&&p[0]&&(p[0]&0xc0)==0x80&&p[1]&&(p[1]&0xc0)==0x80&&p[2]&&(p[2]&0xc0)==0x80){
+        result=((result&7)<<18)|((p[0]&63)<<12)|((p[1]&63)<<6)|(p[2]&63);p+=3;
+        if(result<0x10000||result>0x10ffff)result=0xfffd;
+    }else if(result>=128)result=0xfffd;
+    *input=(const char *)p;return result;
 }
 
-static uint8_t glyph_pixel(char c, int gx, int gy)
+static void draw_text_row(uint8_t *col, int x, int y, const char *text, int style)
 {
-    if (gx < 0 || gx >= FONT_W || gy < 0 || gy >= FONT_H) {
-        return 0;
-    }
-    return (k_font[font_index(c)][gx] >> gy) & 1;
-}
-
-static void draw_text_row(uint8_t *col, int x, int y, const char *text, int scale)
-{
-    int len = (int)strlen(text);
-    if (len == 0) return;
-    while (scale > 1 && len * (FONT_W + 1) * scale > ui_width - 56) --scale;
-    int tw = len * (FONT_W + 1) * scale - scale;
-    int start_x = (ui_width - tw) / 2;
-    if (x < start_x || x >= start_x + tw) {
-        return;
-    }
-    int local = x - start_x;
-    int cell = FONT_W + 1;
-    int ci = local / (cell * scale);
-    int ox = (local / scale) % cell;
-    if (ci < 0 || ci >= len || ox >= FONT_W) {
-        return;
-    }
-    for (int gy = 0; gy < FONT_H; gy++) {
-        if (!glyph_pixel(text[ci], ox, gy)) {
-            continue;
+    unsigned size=style>=4?32:style>=3?28:20;
+    int tw=0;
+    for(const char *p=text;*p;)tw+=hlf_advance(ui_code(&p),size);
+    if(tw>ui_width-56&&size>20){size=20;tw=0;for(const char *p=text;*p;)tw+=hlf_advance(ui_code(&p),size);}
+    int pen=tw>ui_width-56?28:(ui_width-tw)/2,baseline=y+(int)(size*84+50)/100;
+    for(const char *p=text;*p;){
+        unsigned code=ui_code(&p);hlf_glyph_t g;
+        if(!hlf_lookup(code,size,&g)&&!hlf_lookup(0x25a1,size,&g))continue;
+        if(pen+g.advance>ui_width-28)break;
+        int gx=x-pen-g.bearing_x;
+        if(gx>=0&&gx<g.width){
+            for(int gy=0;gy<g.height;++gy){int yy=baseline-g.bearing_y+gy;
+                if(yy>=0&&yy<ui_height&&(g.bits[gy*g.stride+gx/8]&(128>>(gx%8))))col[yy]=SCREEN_COLOR_BLACK;}
         }
-        for (int s = 0; s < scale; s++) {
-            int yy = y + gy * scale + s;
-            if (yy >= 0 && yy < ui_height) {
-                col[yy] = SCREEN_COLOR_BLACK;
-            }
-        }
+        pen+=g.advance;
     }
 }
 
@@ -138,8 +85,8 @@ static void paint_column(qr_stream_t *s, int x)
 {
     memset(s->col, SCREEN_COLOR_WHITE, SCREEN_HEIGHT);
     if (s->qr_size == 0) {
-        draw_text_row(s->col, x, ui_height / 2 - 64, "Ready to set up", 4);
-        draw_text_row(s->col, x, ui_height / 2 - 8, "Connect to the open Wi-Fi", 2);
+        draw_text_row(s->col, x, ui_height / 2 - 64, "等待配网", 4);
+        draw_text_row(s->col, x, ui_height / 2 - 8, "连接设备热点", 2);
         draw_text_row(s->col, x, ui_height / 2 + 24, s->url, 2);
         return;
     }
@@ -147,14 +94,14 @@ static void paint_column(qr_stream_t *s, int x)
         s->col[y] = pixel_at(s, x, y);
     }
     if (s->title) {
-        draw_text_row(s->col, x, 36, s->title, 3);
+        draw_text_row(s->col, x, 36, s_wifi_qr?"设备配网":"打开后台", 3);
     }
     if (s_wifi_qr) {
-        draw_text_row(s->col, x, 68, "Scan to join Wi-Fi", 2);
-        draw_text_row(s->col, x, ui_height - 96, saved_ssid, 2);
+        draw_text_row(s->col, x, 68, "扫码连接热点", 2);
+        draw_text_row(s->col, x, ui_height - 110, saved_ssid, 2);
     }
-    if (s->url) draw_text_row(s->col, x, ui_height - 64, s->url, 2);
-    if (s_wifi_status) draw_text_row(s->col, x, ui_height - 44, s_wifi_status, 2);
+    if (s->url) draw_text_row(s->col, x, ui_height - 78, s->url, 2);
+    /* 正常网络状态不重复展示，地址和热点名保留。 */
 }
 
 static uint8_t qr_pair_byte(qr_stream_t *s, size_t pixel_index)
@@ -227,7 +174,6 @@ static esp_err_t show_qr(const char *title, const char *url, const char *payload
     s_stream.sent = 0;
     s_stream.last_x = -1;
     s_wifi_qr = wifi;
-    snapshot_wifi_status();
 
     ESP_LOGI(TAG, "QR %s  modules=%d scale=%d", url, qr_size, s_stream.scale);
     screen_rotation_note_external();
@@ -259,7 +205,6 @@ esp_err_t screen_ui_show_setup(const char *url)
     screen_rotation_size(ui_rotation, &ui_width, &ui_height);
     memset(&s_stream, 0, sizeof(s_stream));
     s_wifi_qr = false;
-    snapshot_wifi_status();
     snprintf(saved_url, sizeof(saved_url), "%s", url);
     s_stream.url = saved_url;
     s_stream.last_x = -1;
@@ -273,7 +218,6 @@ esp_err_t screen_ui_show_setup(const char *url)
 
 esp_err_t screen_ui_redraw_rotation(unsigned rotation)
 {
-    snapshot_wifi_status();
     ui_rotation = rotation;
     screen_rotation_size(rotation, &ui_width, &ui_height);
     place_qr(&s_stream);

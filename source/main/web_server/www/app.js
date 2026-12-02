@@ -131,15 +131,18 @@
         ];
         const previewPixels=ref(false), noisePreviews=ref({}), noisePreviewBusy=ref(false), noiseCompareOpen=ref(false);
         const sixDenoise = ref('balanced');
-        const inkColors = ref([...Pipeline.PANEL_COLORS]);
+        const inkColors = ref([...Pipeline.MEASURED_COLORS]);
+        const useMeasuredPalette = () => { inkColors.value = [...Pipeline.MEASURED_COLORS]; paletteMessage.value = '已采用实拍暂定色板；确认预览后可保存到设备'; scheduleDither(); };
+        const measuredPaletteActive = computed(() => inkColors.value.every((c,i)=>c.toLowerCase()===Pipeline.MEASURED_COLORS[i]));
         const inkAlgorithm = ref('floyd');
-        const inkEngine = ref('legacy');
-        const advancedInk = ref({tone:.82, vivid:null, wL:1, wC:.7, noise:null, edge:.6, dotGain:1,
-          sharpness:null, localContrast:null, skin:true});
+        const inkEngine = ref('standard');
+        const advancedInk = ref({tone:null, vivid:null, wL:null, wC:null, noise:null, edge:null, dotGain:1, sharpness:null});
+        const recipeMode = computed(() => !['legacy','clean','v2'].includes(inkEngine.value));
+        const changeInkEngine = () => { advancedInk.value={tone:null,vivid:null,wL:null,wC:null,noise:null,edge:null,dotGain:1,sharpness:null}; scheduleDither(); };
         const adjustments = () => ({exposure:exposure.value, brightness:brightness.value, contrast:contrast.value,
           highlights:highlights.value, shadows:shadows.value, saturation:saturation.value});
         const restorePalette = () => { inkColors.value = [...Pipeline.PANEL_COLORS]; scheduleDither(); return savePalette(); };
-        const photoPreset = ref('photo');
+        const photoPreset = ref('none');
         const showOriginal = ref(false);
         const inkStrength = ref(100);
         const inkCap = ref(.55);
@@ -150,14 +153,33 @@
           engine:inkEngine.value, adjust:inkEngine.value==='legacy'?undefined:adjustments(), colors:[...inkColors.value], algorithm:inkAlgorithm.value,
           strength:inkStrength.value, errorCap:inkCap.value, serpentine:inkSerpentine.value, preset:photoPreset.value});
         const calibrationBusy = ref(false);
-        const calibrationPatch = async ink => {
-          if (calibrationBusy.value) return;
+        const calibrationTrace = ref([]);
+        const exportCalibration = () => {
+          const data={schema_version:1,firmware:'v2026.12.02.3',panel:'EPD037A02 480x720',waveform:'OTP; explicit-init experiment',
+            layout:'physical portrait 480x720, card0 2x3, card1 8x8, card2 6x6',ink_ids:[0,1,2,3,5,6],
+            expected_fnv:{card0:'a7f58545',card1:'04b44635',card2:'c2a99245'},ramp_pairs:[[0,1],[0,2],[2,1],[3,1],[5,1],[6,1],[2,3],[5,6]],ramp_second_ink_counts:[0,2,5,7,9,11,14,16],palette:[...inkColors.value],
+            photo_engine:inkEngine.value,mix_profile:measuredPaletteActive.value?'camera-2026.12.02':'linear-custom',photo_settings:inkOptions(),samples,white_reference_linear:whiteCard,measurements:calibrationTrace.value,created:new Date().toISOString()};
+          const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+          const a=document.createElement('a');a.href=url;a.download='HueLeaf-calibration-'+Date.now()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+        };
+        const calibrationPatch = async (ink, precondition = null, fullInit = false) => {
+          if (calibrationBusy.value || busy.value) return;
           calibrationBusy.value = true;
-          paletteMessage.value = '屏幕正在刷新';
+          const sequence=precondition===null?[ink]:[precondition,ink], traceId=Date.now();
           try {
-            const job = await fetchJson('/api/calibrate/patch?ink='+ink, {method:'POST'},5000);
-            await Pipeline.waitForJob(job.id,180000);
-            paletteMessage.value = '屏幕已更新';
+            for(let step=0;step<sequence.length;step++){
+              const target=sequence[step];
+              paletteMessage.value = `屏幕正在刷新 ${step+1}/${sequence.length}，请勿切换页面`;
+              const explicit = fullInit && step === sequence.length-1 && /^card[012]$/.test(String(target));
+              const job = await fetchJson('/api/calibrate/patch?ink='+encodeURIComponent(target)+(explicit?'&wave=full':''), {method:'POST'},5000);
+              const done=await Pipeline.waitForJob(job.id,180000);
+              const expected={card0:'a7f58545',card1:'04b44635',card2:'c2a99245'}[target];
+              if(expected && (done.completed_mask!==1 || done.plane_fnv?.[0]!==expected)) throw new Error('原生色卡校验值不符，请核对固件版本');
+              calibrationTrace.value.push({card:String(target),waveform_init:explicit?'full':'legacy',trace_id:traceId,step:step+1,previous:step?String(sequence[step-1]):null,job:done,completed_at:new Date().toISOString()});
+              if(calibrationTrace.value.length>64)calibrationTrace.value.shift();
+              lastPanelFrame.value=null;
+            }
+            paletteMessage.value = '屏幕已更新；等待画面稳定后拍照，测试卡不会写入相册。';
           } catch (e) { paletteMessage.value = '校准刷新失败：'+e.message; }
           finally { calibrationBusy.value = false; }
         };
@@ -199,12 +221,16 @@
             return Math.round(255*(l<=.0031308?12.92*l:1.055*l**(1/2.4)-.055));
           });
           inkColors.value[n]='#'+rgb.map(v=>v.toString(16).padStart(2,'0')).join('');
-          paletteMessage.value='已采样 '+samples[n].length+' 次，保存后生效';
+          scheduleDither();
+          paletteMessage.value='已采样 '+samples[n].length+' 次，确认后保存色板';
         };
         const loadPalette = async () => {
           try {
             const colors = await fetchJson('/api/palette', {cache:'no-store'}, 5000);
-            if (Array.isArray(colors) && colors.length === 6) inkColors.value = colors;
+            if (Array.isArray(colors) && colors.length === 6 && colors.every(c=>typeof c==='string'&&/^#[0-9a-f]{6}$/i.test(c))) {
+              // 已保存的用户色板原样保留；仅无色板时启用新设备估计值。
+              inkColors.value = colors;
+            }
           } catch (_) { paletteMessage.value = '暂时无法读取设备色板'; }
         };
         const savePalette = async () => {
@@ -426,16 +452,20 @@
           const img = imageEl.value;
           const rect = cropRect();
           if (!img || !rect) return null;
+          const nativeCrop = !drawOnly && !['legacy','clean'].includes(inkEngine.value);
+          const ratio = nativeCrop ? Math.min(rect.sw/PANEL_W,rect.sh/PANEL_H,2048/Math.max(PANEL_W,PANEL_H)) : 1;
+          const outW = Math.max(1,Math.round(PANEL_W*ratio)), outH = Math.max(1,Math.round(PANEL_H*ratio));
+          if(scratch.width!==outW||scratch.height!==outH){scratch.width=outW;scratch.height=outH;}
           const ctx = scratch.getContext('2d', { willReadFrequently: true });
           ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, PANEL_W, PANEL_H);
+          ctx.fillRect(0, 0, outW, outH);
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = 'high';
           if (imageRotation.value === 0) {
-            ctx.drawImage(img, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, PANEL_W, PANEL_H);
+            ctx.drawImage(img, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, outW, outH);
           } else {
               ctx.save();
-              ctx.scale(PANEL_W / rect.sw, PANEL_H / rect.sh);
+              ctx.scale(outW / rect.sw, outH / rect.sh);
               ctx.translate(-rect.sx, -rect.sy);
               const size = rotatedSize(img);
               ctx.translate(size.w / 2, size.h / 2);
@@ -444,7 +474,7 @@
               ctx.restore();
           }
           if (drawOnly) return scratch;
-          const imgData = ctx.getImageData(0, 0, PANEL_W, PANEL_H);
+          const imgData = ctx.getImageData(0, 0, outW, outH);
           if(['legacy','clean'].includes(inkEngine.value)) applyAdjust(imgData.data, {
             exposure: exposure.value,
             brightness: brightness.value,
@@ -466,7 +496,7 @@
 
         // Generate all cards from the same crop/options; never replace transmitted IDs.
         const refreshNoisePreviews = async (data, current, revision, options) => {
-          if(!noiseCompareOpen.value || options.style==='flat')return;
+          if(!noiseCompareOpen.value || options.style==='flat'||!['legacy','clean'].includes(options.engine))return;
           const full=document.createElement('canvas'),small=document.createElement('canvas');
           if(typeof small.toDataURL!=='function')return;
           full.width=PANEL_W;full.height=PANEL_H;small.width=144;small.height=216;
@@ -495,7 +525,7 @@
             if (!imgData) throw new Error('没有可处理的图像');
             const options = {
               gray: quant.value === 'gray', quality: ditherQuality.value, style: renderStyle.value,
-              denoise: sixDenoise.value, ...inkOptions(),
+              denoise: sixDenoise.value, ...inkOptions(), sourceWidth:imgData.width, sourceHeight:imgData.height,
               onProgress: value => { if (revision === previewRevision) conversionProgress.value = Math.round(value * 100); },
               canceled: () => revision !== previewRevision,
             };
@@ -628,6 +658,8 @@
           if (t === 'history' && !historyBusy.value) loadHistory();
           if (t === 'settings' && !scheduleBusy.value && !scheduleDirty.value) loadDisplaySchedule();
           if (t === 'settings' && !monoBusy.value) loadDisplayStyle();
+          if (t === 'settings') screenInfoRequest(false);
+          if (t === 'wifi' || t === 'about') loadScreenInfoStatus();
           if (t === 'settings' && !shortcutBusy.value) loadShortcut();
           nextTick(() => {
             if (t === 'text') renderText();
@@ -992,23 +1024,26 @@
                     const landscape = bitmap.width > bitmap.height;
                     const outputWidth = landscape ? bitmap.height : bitmap.width;
                     const outputHeight = landscape ? bitmap.width : bitmap.height;
-                    const factor = Math.max(480 / outputWidth, 720 / outputHeight);
+                    const ratio = ['legacy','clean'].includes(inkEngine.value) ? 1 : Math.min(outputWidth/480,outputHeight/720,2048/720);
+                    image.width=Math.max(1,Math.round(480*ratio)); image.height=Math.max(1,Math.round(720*ratio));
+                    ctx.imageSmoothingQuality='high';
+                    const factor = Math.max(image.width / outputWidth, image.height / outputHeight);
                     const width = bitmap.width * factor, height = bitmap.height * factor;
                     ctx.fillStyle = '#fff';
-                    ctx.fillRect(0, 0, 480, 720);
+                    ctx.fillRect(0, 0, image.width, image.height);
                     ctx.save();
                     try {
-                      ctx.translate(240, 360);
+                      ctx.translate(image.width/2, image.height/2);
                       if (landscape) ctx.rotate(Math.PI / 2);
                       ctx.drawImage(bitmap, -width / 2, -height / 2, width, height);
                     } finally {
                       ctx.restore();
                     }
                   } finally { bitmap.close(); }
-                  const rgba = ctx.getImageData(0, 0, 480, 720).data;
+                  const rgba = ctx.getImageData(0, 0, image.width, image.height).data;
                   const quality = ditherQuality.value;
                   const prepared = await Pipeline.quantizeAsync(rgba, {quality, style:renderStyle.value,
-                    gray:quant.value === 'gray', denoise:sixDenoise.value, ...inkOptions()});
+                    gray:quant.value === 'gray', denoise:sixDenoise.value, ...inkOptions(), sourceWidth:image.width,sourceHeight:image.height});
                   const frame = Pipeline.makeFrame(prepared.ids, quality);
                   await saveAlbumFrame(frame, file, 0);
                   complete++;
@@ -1280,13 +1315,13 @@
             quoteBusy.value = false;
           }
         };
-        const quoteMode = ref(0), quoteUsed = ref(0);
+        const quoteMode = ref(0), quoteUsed = ref(0), quoteTotal=ref(0), quoteToday=ref(''), quoteTruncated=ref(false);
         const quoteSettings = async (action = null) => {
           try {
             const data = await fetchJson('/api/quotes/settings', action === null ? {} :
               {method:'POST',body:String(action)}, 5000);
             quoteMode.value = data.mode;
-            quoteUsed.value = data.used;
+            quoteUsed.value = data.used; quoteTotal.value=data.total || 0; quoteToday.value=(data.today || '').split('\t').slice(0,2).join(' / '); quoteTruncated.value=!!data.truncated;
             if (action !== null) quoteStatus.value = '日签设置已保存，下次换日生效';
           } catch (error) { quoteStatus.value = '日签设置失败：' + error.message; }
         };
@@ -1635,10 +1670,32 @@
           ['text', '文字'], ['photo', '照片'], ['calendar', '桌面日历'], ['weather', '天气时钟'],
           ['quote', '日历日签'], ['todo', '待办事项'], ['trip', '我的行程'], ['history', '历史今天'],
         ].map(([id, name]) => ({ id, name, enabled: true })));
+        const screenInfo=ref({cache_hours:6,low_battery:15,forecast_days:6,source:false,include_today:false,weather_text:false});
+        const screenInfoBusy=ref(false), screenInfoLoaded=ref(false), screenInfoMessage=ref(''), screenInfoStatus=ref({});
+        const screenInfoRequest=async(save=false)=>{
+          if(screenInfoBusy.value)return;
+          screenInfoBusy.value=true;
+          try{
+            const v=screenInfo.value;
+            const body={cache_hours:Number(v.cache_hours),low_battery:Number(v.low_battery),forecast_days:Number(v.forecast_days),source:!!v.source,include_today:!!v.include_today,weather_text:!!v.weather_text};
+            screenInfo.value=await fetchJson('/api/display/info',save?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'},5000);
+            screenInfoLoaded.value=true;screenInfoMessage.value=save?'已保存，下次刷屏生效。':'';
+          }catch(e){screenInfoMessage.value='读取或保存失败：'+e.message;}
+          finally{screenInfoBusy.value=false;}
+        };
+        const loadScreenInfoStatus=async()=>{
+          try{screenInfoStatus.value=await fetchJson('/api/display/info-status',{cache:'no-store'},5000);}
+          catch(e){screenInfoStatus.value={};}
+        };
         const monoPages = ref(0);
         const monoLoaded = ref(false);
         const monoBusy = ref(false);
         const monoStatus = ref('');
+        const refreshPolicy=ref(0), refreshPolicyMessage=ref('');
+        const saveRefreshPolicy=async()=>{
+          try{const data=await fetchJson('/api/display/refresh-policy',{method:'POST',body:String(refreshPolicy.value)},5000);refreshPolicy.value=data.policy;refreshPolicyMessage.value='已保存，下次上传生效';}
+          catch(e){refreshPolicyMessage.value='保存失败：'+e.message;}
+        };
         const loadDisplayStyle = async () => {
           monoBusy.value = true;
           monoStatus.value = '';
@@ -1646,6 +1703,7 @@
             const style = await fetchJson('/api/display/style', { cache: 'no-store' }, 5000);
             monoPages.value = style.mono;
             monoLoaded.value = true;
+            try{refreshPolicy.value=(await fetchJson('/api/display/refresh-policy',{cache:'no-store'},5000)).policy;}catch(e){refreshPolicyMessage.value='刷新策略读取失败';}
           } catch (_) {
             monoLoaded.value = false;
             monoStatus.value = '无法读取页面显示设置，重新进入设置页可重试。';
@@ -1850,19 +1908,20 @@
           weatherQuery, weatherName, weatherLat, weatherLon, weatherStation, weatherPlaces, weatherSelection,
           savedWeatherLocation, weatherStatus, weatherBusy, searchWeatherPlaces, saveWeatherLocation,
           requestDisplay, calendarStatus, directStatus, activeScreen, availableScreens, deviceScreenBusy, displayPages, carousel, scheduleStatus, scheduleBusy, scheduleDirty, saveDisplaySchedule,
-          monoPages, monoLoaded, monoBusy, monoStatus, toggleMono,
+          screenInfo, screenInfoBusy, screenInfoLoaded, screenInfoMessage, screenInfoStatus, screenInfoRequest, loadScreenInfoStatus,
+          monoPages, monoLoaded, monoBusy, monoStatus, toggleMono, refreshPolicy, refreshPolicyMessage, saveRefreshPolicy,
           todoItems, todoZoom, todoPreview, todoLoaded, todoBusy, todoStatus, addTodo, loadTodo, saveTodo,
           trips, tripsLoaded, tripBusy, tripStatus, tripEditing, tripDraft, tripPlaces, newTrip, editTrip,
           loadTrips, saveTrip, removeTrip, selectTrip, findTripCity, chooseTripCity, resetTripCity, historyItems, historyBusy, historyStatus, loadHistory, historyProviderId, historyProviderKey, saveHistoryProvider,
           shortcutMode, shortcutBusy, shortcutLoaded, shortcutStatus, saveShortcut,
           lunarYear, lunarBusy, lunarStatus, updateLunarYear,
           quoteDraft, quoteEntries, quotesLoaded, quoteBusy, quoteStatus, loadQuotes, addQuote,
-          importQuotes, downloadQuoteTemplate, showQuote, quoteMode, quoteUsed, quoteSettings,
+          importQuotes, downloadQuoteTemplate, showQuote, quoteMode, quoteUsed, quoteTotal, quoteToday, quoteTruncated, quoteSettings,
           weatherOffline, weatherPolicyLoaded, weatherPolicyBusy, setWeatherOffline,
           panelWidth, panelHeight, panelRotation, tab, text, bg, fg, fontSize, busy, busyLabel, status, statusClass, colors,
           canvas, appearanceCanvas, fileInput, imageName, imageEl, imgW, imgH, quant, dragging,
           inkColors, inkAlgorithm, inkStrength, inkCap, inkSerpentine, conversionProgress, photoPreset, showOriginal,
-          paletteMessage, savePalette, restorePalette, calibrationBusy, calibrationPatch, calibrationPhoto, sampleTarget, openCalibrationPhoto, sampleCalibration, inkEngine, advancedInk, scheduleDither, syncStatus, statusDetails, syncMessage, syncActionBusy, syncStart, syncEnd, syncDaily, syncAutoClose,
+          paletteMessage, savePalette, restorePalette, useMeasuredPalette, measuredPaletteActive, recipeMode, changeInkEngine, calibrationBusy, calibrationPatch, exportCalibration, calibrationPhoto, sampleTarget, openCalibrationPhoto, sampleCalibration, inkEngine, advancedInk, scheduleDither, syncStatus, statusDetails, syncMessage, syncActionBusy, syncStart, syncEnd, syncDaily, syncAutoClose,
           formatSyncTime, syncLabel, syncNow, saveSyncWindow,
           previewPixels, noisePreviews, noisePreviewBusy, ditherQuality, ditherModes, sixDenoise, sixDenoiseModes, setSixDenoise, onNoiseCompareToggle,
           deviceOnline, batteryLevel, lowBattery, internetConfirmed, renderStyle, renderStyles, previewBusy, usedColors, draggingFile,

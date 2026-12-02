@@ -1,0 +1,90 @@
+[
+  {
+    "name": "old-fine",
+    "ms": 1217,
+    "yellowPixels": 140929,
+    "greenPixels": 9762,
+    "yellowWhite": 0.0007024813913389012,
+    "yellowInk": 0.9281695037926899,
+    "greenBlack": 0.6068428600696578,
+    "greenInk": 0.39080106535545994,
+    "sha256": "9a8c33571a0dbf7f202d8cf0d155e41e0feb46d7dfd1777d139df6d91f4510bc"
+  },
+  {
+    "name": "standard",
+    "ms": 1537,
+    "yellowPixels": 140929,
+    "greenPixels": 9762,
+    "yellowWhite": 0.00015610697585308913,
+    "yellowInk": 0.7354909209601999,
+    "greenBlack": 0.2820118828108994,
+    "greenInk": 0.6497643925425117,
+    "sha256": "9e10d0bcbf98460cfcc11553fba5f121b5751d59dbce03b76093033f52fdbc7a"
+  },
+  {
+    "name": "fine",
+    "ms": 1810,
+    "yellowPixels": 140929,
+    "greenPixels": 9762,
+    "yellowWhite": 0.00018449006237183262,
+    "yellowInk": 0.7540747468583471,
+    "greenBlack": 0.28846547838557673,
+    "greenInk": 0.6439254251178037,
+    "sha256": "b9424a348519e098dbe8adb5be0fad0ef600ddcbf8a1aeea59cb75b277da75f5"
+  },
+  {
+    "name": "art",
+    "ms": 1782,
+    "yellowPixels": 140929,
+    "greenPixels": 9762,
+    "yellowWhite": 0.00010643657444528806,
+    "yellowInk": 0.7601558231449879,
+    "greenBlack": 0.25527555828723625,
+    "greenInk": 0.6761934029911904,
+    "sha256": "df4074b95b2a593ffb61df2b462a2de895d3f624f9acce1f15490af07486e6a3"
+  },
+  {
+    "name": "portrait",
+    "ms": 1830,
+    "yellowPixels": 140929,
+    "greenPixels": 9762,
+    "yellowWhite": 0.00020577737726089023,
+    "yellowInk": 0.690127652931618,
+    "greenBlack": 0.2759680393362016,
+    "greenInk": 0.652120467117394,
+    "sha256": "4a18e31fa0dca075e80ed8d7c3d65e42b0fec8be103d106dce6a30867433a552"
+  },
+  {
+    "name": "sharp",
+    "ms": 1573,
+    "yellowPixels": 140929,
+    "greenPixels": 9762,
+    "yellowWhite": 0.00017739429074214676,
+    "yellowInk": 0.7527833164217442,
+    "greenBlack": 0.27986068428600697,
+    "greenInk": 0.6526326572423684,
+    "sha256": "e9a5fd1393593e37d49cf44ddf49044a384a84fcae53e60f616006309943df21"
+  },
+  {
+    "name": "vivid",
+    "ms": 1751,
+    "yellowPixels": 140929,
+    "greenPixels": 9762,
+    "yellowWhite": 0.00003547885814842935,
+    "yellowInk": 0.7698983175925466,
+    "greenBlack": 0.2539438639623028,
+    "greenInk": 0.6729153861913543,
+    "sha256": "1c3a52ac004878fa5f489c02d068d7d528198c9f06d94a67a120a910c6b9afad"
+  },
+  {
+    "name": "text",
+    "ms": 111,
+    "yellowPixels": 140929,
+    "greenPixels": 9762,
+    "yellowWhite": 0,
+    "yellowInk": 0.9760162918916617,
+    "greenBlack": 0.2784265519360787,
+    "greenInk": 0.7141979102642901,
+    "sha256": "78bed7ebc31d44b0817292ddc7e7f1eb9660e52ceaba302f9fea1c949b5adfd8"
+  }
+]

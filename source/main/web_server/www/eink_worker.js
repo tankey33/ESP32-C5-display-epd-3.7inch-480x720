@@ -1,5 +1,5 @@
 /* 复用主线程的六色算法，避免大图转换阻塞管理页。 */
-importScripts('/eink_pipeline.js');
+importScripts('/eink_pipeline.js?v=202612021');
 self.onmessage = ({data}) => {
   try {
     EinkPipeline.setPanelRotation(data.rotation);

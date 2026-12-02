@@ -37,7 +37,6 @@ static char s_ssid[33];
 static char s_pass[65];
 static volatile bool s_running;
 static bool s_save_after_connect;
-static uint8_t s_sta_retry;
 
 static void lock(void)
 {
@@ -84,8 +83,6 @@ static void save_creds(const char *ssid, const char *pass)
 static void apply_radio(void)
 {
     esp_err_t err;
-    wifi_mode_t mode = WIFI_MODE_NULL;
-    (void)esp_wifi_get_mode(&mode);
 #if CONFIG_IDF_TARGET_ESP32C5
     err = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
     if (err != ESP_OK) {
@@ -101,19 +98,17 @@ static void apply_radio(void)
         .ghz_2g = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_11AX,
         .ghz_5g = WIFI_PROTOCOL_11A | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_11AC | WIFI_PROTOCOL_11AX,
     };
+    wifi_protocols_t ap_proto = {
+        .ghz_2g = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_11AX,
+        .ghz_5g = WIFI_PROTOCOL_11A | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_11AC | WIFI_PROTOCOL_11AX,
+    };
     err = esp_wifi_set_protocols(WIFI_IF_STA, &sta_proto);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "sta proto: %s", esp_err_to_name(err));
     }
-    if (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA) {
-        wifi_protocols_t ap_proto = {
-            .ghz_2g = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_11AX,
-            .ghz_5g = WIFI_PROTOCOL_11A | WIFI_PROTOCOL_11N | WIFI_PROTOCOL_11AC | WIFI_PROTOCOL_11AX,
-        };
-        err = esp_wifi_set_protocols(WIFI_IF_AP, &ap_proto);
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "ap proto: %s", esp_err_to_name(err));
-        }
+    err = esp_wifi_set_protocols(WIFI_IF_AP, &ap_proto);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "ap proto: %s", esp_err_to_name(err));
     }
 #else
     err = esp_wifi_set_protocol(WIFI_IF_STA,
@@ -122,16 +117,14 @@ static void apply_radio(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "sta proto: %s", esp_err_to_name(err));
     }
-    if (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA) {
-        err = esp_wifi_set_protocol(WIFI_IF_AP,
-                                    WIFI_PROTOCOL_11A | WIFI_PROTOCOL_11N |
-                                    WIFI_PROTOCOL_11AC | WIFI_PROTOCOL_11AX);
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "ap proto: %s", esp_err_to_name(err));
-        }
+    err = esp_wifi_set_protocol(WIFI_IF_AP,
+                                WIFI_PROTOCOL_11A | WIFI_PROTOCOL_11N |
+                                WIFI_PROTOCOL_11AC | WIFI_PROTOCOL_11AX);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "ap proto: %s", esp_err_to_name(err));
     }
 #endif
-    (void)esp_wifi_set_ps(mode == WIFI_MODE_STA ? WIFI_PS_NONE : WIFI_PS_NONE);
+    (void)esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     (void)esp_wifi_set_max_tx_power(80);
 }
 
@@ -161,25 +154,6 @@ static esp_err_t config_sta(const char *ssid, const char *pass)
     return esp_wifi_set_config(WIFI_IF_STA, &sta);
 }
 
-static esp_err_t start_sta_only(void)
-{
-    if (!s_ssid[0]) return ESP_ERR_INVALID_STATE;
-    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
-    if (err != ESP_OK) return err;
-    err = config_sta(s_ssid, s_pass);
-    if (err != ESP_OK) return err;
-    err = esp_wifi_start();
-    if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) return err;
-    s_ap_up = false;
-    s_running = true;
-    apply_radio();
-    s_sta_retry = 0;
-    err = esp_wifi_connect();
-    if (err != ESP_OK) return err;
-    ESP_LOGI(TAG, "fast STA connect to \"%s\"", s_ssid);
-    return ESP_OK;
-}
-
 static esp_err_t start_apsta(void)
 {
     esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
@@ -193,14 +167,10 @@ static esp_err_t start_apsta(void)
     }
     err = esp_wifi_start();
     if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) return err;
-    s_ap_up = s_running = true;
     apply_radio();
-    if (s_ssid[0] && !s_sta_up) {
-        if (!was_running) s_sta_retry = 0;
-        const esp_err_t connect_err = esp_wifi_connect();
-        if (connect_err != ESP_OK)
-            ESP_LOGW(TAG, "AP+STA connect: %s", esp_err_to_name(connect_err));
-    }
+    (void)config_ap();
+    s_ap_up = s_running = true;
+    if (!was_running && s_ssid[0]) (void)esp_wifi_connect();
     ESP_LOGI(TAG, "provision AP \"%s\"  open  %s", WIFI_AP_SSID, WIFI_AP_URL);
     return ESP_OK;
 }
@@ -208,29 +178,7 @@ static esp_err_t start_apsta(void)
 esp_err_t wifi_mgr_show_hotspot(void)
 {
     s_keep_hotspot = true;
-    if (s_sta_up) {
-        (void)esp_wifi_set_ps(WIFI_PS_NONE);
-        if (s_ready_cb) s_ready_cb();
-        return ESP_OK;
-    }
-    if (!s_running && s_ssid[0]) {
-        /* Wait briefly for DHCP before choosing which QR to render. If the
-         * saved router is unavailable, fall back to a real provisioning AP. */
-        xEventGroupClearBits(s_events, GOT_IP_BIT | STA_FAIL_BIT);
-        esp_err_t err = start_sta_only();
-        if (err == ESP_OK) {
-            (void)xEventGroupWaitBits(s_events, GOT_IP_BIT | STA_FAIL_BIT,
-                                     pdFALSE, pdFALSE, pdMS_TO_TICKS(8000));
-            if (s_sta_up) return ESP_OK;
-        }
-        ESP_LOGW(TAG, "STA not ready; opening provisioning AP");
-        return start_apsta();
-    }
-    if (s_ap_up) {
-        (void)esp_wifi_set_ps(WIFI_PS_NONE);
-        return ESP_OK;
-    }
-    return start_apsta();
+    return s_ap_up ? ESP_OK : start_apsta();
 }
 
 bool wifi_mgr_management_active(void)
@@ -240,11 +188,10 @@ bool wifi_mgr_management_active(void)
 
 static void stop_ap_keep_sta(void)
 {
-    if (!s_ap_up) {
+    if (!s_ap_up || s_keep_hotspot) {
         return;
     }
     (void)esp_wifi_set_mode(WIFI_MODE_STA);
-    (void)esp_wifi_set_ps(WIFI_PS_NONE);
     s_ap_up = false;
     ESP_LOGI(TAG, "SoftAP off, STA only");
 }
@@ -255,7 +202,6 @@ static void on_got_ip(const char *ip)
     if (!s_running) { unlock(); return; }
     strncpy(s_sta_ip, ip, sizeof(s_sta_ip) - 1);
     s_sta_up = true;
-    s_sta_retry = 0;
     if (s_save_after_connect) {
         save_creds(s_ssid, s_pass);
         s_save_after_connect = false;
@@ -280,20 +226,9 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         lock();
         s_sta_up = false;
         s_sta_ip[0] = 0;
-        const bool should_retry = s_running && s_ssid[0] != 0 && s_sta_retry < 10;
-        if (should_retry) {
-            s_sta_retry++;
-        }
         unlock();
         xEventGroupClearBits(s_events, GOT_IP_BIT);
-        const wifi_event_sta_disconnected_t *event = data;
-        ESP_LOGW(TAG, "STA disconnected: reason=%u", (unsigned)event->reason);
-        if (should_retry) {
-            ESP_LOGW(TAG, "STA retry (%u/10)", s_sta_retry);
-            (void)esp_wifi_connect();
-        } else {
-            xEventGroupSetBits(s_events, STA_FAIL_BIT);
-        }
+        xEventGroupSetBits(s_events, STA_FAIL_BIT);
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
         wifi_event_ap_staconnected_t *e = data;
         ESP_LOGI(TAG, "phone " MACSTR " joined AP", MAC2STR(e->mac));
@@ -333,7 +268,6 @@ void wifi_mgr_stop(void)
     s_running = false;
     __atomic_store_n(&s_internet_confirmed, false, __ATOMIC_RELEASE);
     s_sta_up = s_ap_up = s_keep_hotspot = s_save_after_connect = false;
-    s_sta_retry = 0;
     s_sta_ip[0] = 0;
     load_creds();
     unlock();
@@ -356,7 +290,6 @@ esp_err_t wifi_mgr_weather_connect(unsigned timeout_ms)
         s_running = true;
         apply_radio();
     }
-    s_sta_retry = 0;
     const esp_err_t err = esp_wifi_connect();
     if (err != ESP_OK && err != ESP_ERR_WIFI_STATE && err != ESP_ERR_WIFI_CONN) return err;
     const EventBits_t bits = xEventGroupWaitBits(s_events, GOT_IP_BIT | STA_FAIL_BIT,
@@ -364,19 +297,11 @@ esp_err_t wifi_mgr_weather_connect(unsigned timeout_ms)
     return (bits & GOT_IP_BIT) && s_sta_up ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 
-esp_err_t wifi_mgr_online_connect(unsigned timeout_ms)
-{
-    /* Keep a management lease without starting a SoftAP. */
-    s_keep_hotspot = true;
-    const esp_err_t err = wifi_mgr_weather_connect(timeout_ms);
-    if (err == ESP_OK && !s_ap_up) (void)esp_wifi_set_ps(WIFI_PS_NONE);
-    return err;
-}
-
 esp_err_t wifi_mgr_start(void)
 {
     esp_err_t err = nvs_flash_init();
     if (err != ESP_OK) {
+        // 保留 NVS 原始内容，配置不可读时仍允许离线启动和临时配网。
         ESP_LOGE(TAG, "NVS 不可用，保留现有分区：%s", esp_err_to_name(err));
     }
 
@@ -399,7 +324,7 @@ esp_err_t wifi_mgr_start(void)
                                                         &wifi_event_handler, NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                                         &wifi_event_handler, NULL, NULL));
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
     ESP_LOGI(TAG, "Wi-Fi idle at boot");
     return ESP_OK;
 }
@@ -536,7 +461,6 @@ esp_err_t wifi_mgr_connect(const char *ssid, const char *password)
     s_pass[sizeof(s_pass) - 1] = 0;
     s_sta_up = false;
     s_save_after_connect = true;
-    s_sta_retry = 0;
     unlock();
 
     if (!s_ap_up) {

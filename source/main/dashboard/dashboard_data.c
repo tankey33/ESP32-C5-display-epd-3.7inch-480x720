@@ -35,6 +35,22 @@ static uint8_t s_weather_name[WEATHER_NAME_BYTES];
 static weather_data_t s_weather;
 static bool s_default_name;
 static bool s_weather_ready;
+static uint32_t s_weather_fetched_at;
+static bool s_weather_nmc;
+static uint32_t s_weather_observed_day;
+uint32_t dashboard_weather_fetched_at(void) { return __atomic_load_n(&s_weather_fetched_at, __ATOMIC_ACQUIRE); }
+const char *dashboard_weather_provider(void) { return !dashboard_weather_ready() ? "none" : __atomic_load_n(&s_weather_nmc, __ATOMIC_ACQUIRE) ? "NMC" : "Open-Meteo / CAMS"; }
+bool dashboard_weather_stale(const struct tm *now, unsigned hours)
+{
+    const time_t fetched = dashboard_weather_fetched_at();
+    struct tm last;
+    if (!now || fetched < 1735689600 || !localtime_r(&fetched, &last)) return true;
+    struct tm copy = *now;
+    const time_t current = mktime(&copy);
+    return current < fetched || current - fetched >= (time_t)hours * 3600 ||
+        now->tm_year != last.tm_year || now->tm_yday != last.tm_yday ||
+        __atomic_load_n(&s_weather_observed_day,__ATOMIC_ACQUIRE) != (uint32_t)((now->tm_year+1900)*10000+(now->tm_mon+1)*100+now->tm_mday);
+}
 static bool s_weather_live;
 static bool s_weather_offline;
 static uint32_t s_weather_attempt_day;
@@ -149,6 +165,28 @@ static esp_err_t write_setting(const char *key, const void *data, size_t size)
 }
 
 static uint8_t s_mono_mask;
+/* 32 位原子快照：小时[0:7]、电量[8:15]、天数[16:19]、标志[20:22]。 */
+#define INFO_DEFAULT (6U | (15U << 8) | (6U << 16))
+static uint32_t s_info = INFO_DEFAULT;
+static bool info_valid(dashboard_info_config_t c)
+{
+    return c.cache_hours >= 1 && c.cache_hours <= 72 && c.low_battery >= 5 && c.low_battery <= 50 && c.forecast_days >= 5 && c.forecast_days <= 7;
+}
+static dashboard_info_config_t info_decode(uint32_t v)
+{
+    return (dashboard_info_config_t){.cache_hours=v&255,.low_battery=(v>>8)&255,.forecast_days=(v>>16)&15,
+        .source=!!(v&(1U<<20)),.include_today=!!(v&(1U<<21)),.weather_text=!!(v&(1U<<22))};
+}
+dashboard_info_config_t dashboard_info_get(void) { return info_decode(__atomic_load_n(&s_info,__ATOMIC_ACQUIRE)); }
+esp_err_t dashboard_info_set(dashboard_info_config_t c)
+{
+    if (!info_valid(c)) return ESP_ERR_INVALID_ARG;
+    uint32_t v=c.cache_hours | ((uint32_t)c.low_battery<<8) | ((uint32_t)c.forecast_days<<16) |
+        ((uint32_t)c.source<<20) | ((uint32_t)c.include_today<<21) | ((uint32_t)c.weather_text<<22);
+    esp_err_t err=write_setting("screen_info_v1",&v,sizeof(v));
+    if(err==ESP_OK) __atomic_store_n(&s_info,v,__ATOMIC_RELEASE);
+    return err;
+}
 
 uint8_t dashboard_mono_mask(void)
 {
@@ -157,6 +195,10 @@ uint8_t dashboard_mono_mask(void)
 
 void dashboard_display_style_restore(void)
 {
+    uint32_t info=INFO_DEFAULT;
+    size_t info_size=sizeof(info);
+    if(read_setting("screen_info_v1",&info,&info_size)==ESP_OK && info_size==sizeof(info) && !(info>>23) && info_valid(info_decode(info)))
+        __atomic_store_n(&s_info,info,__ATOMIC_RELEASE);
     uint8_t mask = 0;
     size_t size = sizeof(mask);
     if (read_setting("mono_pages", &mask, &size) == ESP_OK &&
@@ -191,7 +233,7 @@ esp_err_t dashboard_todo_get(char *body, size_t size)
 }
 
 static bool parse_todo(const char *body, uint8_t *bitmap, unsigned *count, unsigned *done, unsigned *zoom,
-    char due[TODO_MAX_ITEMS][TODO_DUE_BYTES])
+    char due[TODO_MAX_ITEMS][TODO_DUE_BYTES], char labels[TODO_MAX_ITEMS][TODO_LABEL_BYTES])
 {
     cJSON *root = cJSON_ParseWithOpts(body, NULL, true);
     const cJSON *items = cJSON_GetObjectItemCaseSensitive(root, "items");
@@ -210,13 +252,14 @@ static bool parse_todo(const char *body, uint8_t *bitmap, unsigned *count, unsig
         valid = cJSON_IsString(label) && label->valuestring[0] &&
             strlen(label->valuestring) <= 88 && !strpbrk(label->valuestring, "\r\n") &&
             cJSON_IsBool(checked);
+        if (valid && labels) strcpy(labels[i],label->valuestring);
         if (deadline) {
             valid = valid && cJSON_IsString(deadline) && page_deadline_valid(deadline->valuestring);
             if (valid && due) strcpy(due[i], deadline->valuestring);
         }
         if (cJSON_IsTrue(checked)) mask |= 1U << i;
     }
-    if (valid) {
+    if (valid && bitmap) {
         size_t decoded = 0;
         const size_t expected = length * TODO_ROW_BYTES;
         valid = mbedtls_base64_decode(bitmap, TODO_MAX_ITEMS * TODO_ROW_BYTES, &decoded,
@@ -237,21 +280,21 @@ esp_err_t dashboard_todo_set(const char *body)
     uint8_t *bitmap = malloc(TODO_MAX_ITEMS * TODO_ROW_BYTES);
     if (!bitmap) return ESP_ERR_NO_MEM;
     unsigned count, done, zoom;
-    const bool valid = parse_todo(body, bitmap, &count, &done, &zoom, NULL);
+    const bool valid = parse_todo(body, bitmap, &count, &done, &zoom, NULL, NULL);
     free(bitmap);
     if (!valid) return ESP_ERR_INVALID_ARG;
     return page_sd_write("TODO.JSN", body);
 }
 
 esp_err_t dashboard_todo_render_data(uint8_t *bitmap, unsigned *count, unsigned *done, unsigned *zoom,
-    char due[TODO_MAX_ITEMS][TODO_DUE_BYTES])
+    char due[TODO_MAX_ITEMS][TODO_DUE_BYTES], char labels[TODO_MAX_ITEMS][TODO_LABEL_BYTES])
 {
     *count = *done = 0;
     *zoom = 100;
     char *body = malloc(TODO_JSON_BYTES);
     if (!body) return ESP_ERR_NO_MEM;
     esp_err_t err = dashboard_todo_get(body, TODO_JSON_BYTES);
-    if (err == ESP_OK && !parse_todo(body, bitmap, count, done, zoom, due)) err = ESP_ERR_INVALID_ARG;
+    if (err == ESP_OK && !parse_todo(body, bitmap, count, done, zoom, due, labels)) err = ESP_ERR_INVALID_ARG;
     free(body);
     return err == ESP_ERR_NOT_FOUND ? ESP_OK : err;
 }
@@ -407,6 +450,9 @@ void dashboard_weather_restore(void)
         .tm_mday = s_weather.day, .tm_hour = s_weather.hour, .tm_min = s_weather.minute,
     };
     const time_t last_fetch = cached.fetched_at ? cached.fetched_at : mktime(&observed);
+    __atomic_store_n(&s_weather_fetched_at,cached.fetched_at,__ATOMIC_RELEASE);
+    __atomic_store_n(&s_weather_nmc,s_weather.nmc,__ATOMIC_RELEASE);
+    __atomic_store_n(&s_weather_observed_day,(uint32_t)(s_weather.year*10000+s_weather.month*100+s_weather.day),__ATOMIC_RELEASE);
     struct tm last;
     if (!s_weather_attempt_day && last_fetch >= EARLIEST_TIME && localtime_r(&last_fetch, &last)) {
         s_weather_attempt_day = (last.tm_year + 1900) * 10000 + (last.tm_mon + 1) * 100 + last.tm_mday;
@@ -801,6 +847,9 @@ esp_err_t dashboard_weather_fetch(int64_t deadline, bool *changed)
     }
     *changed = !dashboard_weather_ready() || memcmp(&s_weather, next, sizeof(s_weather)) != 0;
     s_weather = *next;
+    __atomic_store_n(&s_weather_fetched_at,cached.fetched_at,__ATOMIC_RELEASE);
+    __atomic_store_n(&s_weather_nmc,next->nmc,__ATOMIC_RELEASE);
+    __atomic_store_n(&s_weather_observed_day,(uint32_t)(next->year*10000+next->month*100+next->day),__ATOMIC_RELEASE);
     s_default_name = use_default;
     if (!use_default) memcpy(s_weather_name, bitmap, sizeof(s_weather_name));
     __atomic_store_n(&s_weather_ready, true, __ATOMIC_RELEASE);

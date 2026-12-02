@@ -19,6 +19,16 @@ typedef struct {
 
 void dashboard_schedule_get(dashboard_schedule_t *schedule);
 void dashboard_display_style_restore(void);
+/* 新增独立版本键，不改变旧 NVS 或天气缓存结构。 */
+typedef struct {
+    uint8_t cache_hours, low_battery, forecast_days;
+    bool source, include_today, weather_text;
+} dashboard_info_config_t;
+dashboard_info_config_t dashboard_info_get(void);
+esp_err_t dashboard_info_set(dashboard_info_config_t config);
+uint32_t dashboard_weather_fetched_at(void);
+const char *dashboard_weather_provider(void);
+bool dashboard_weather_stale(const struct tm *now, unsigned hours);
 uint8_t dashboard_mono_mask(void);
 esp_err_t dashboard_mono_set(uint8_t mask);
 esp_err_t dashboard_schedule_set(const dashboard_schedule_t *schedule);
@@ -28,7 +38,7 @@ void dashboard_clock_start(void);
 bool dashboard_local_time(struct tm *now);
 bool dashboard_quote_due(void);
 void dashboard_quote_init(void);
-esp_err_t dashboard_quote_settings(int action, unsigned *mode, unsigned *used);
+esp_err_t dashboard_quote_settings(int action, unsigned *mode, unsigned *used, unsigned *total, char *today, size_t capacity, bool *truncated);
 #define QUOTE_IMPORT_BYTES 8192
 esp_err_t dashboard_quote_export(char **content, size_t *length);
 esp_err_t dashboard_quote_import(char *content, unsigned *bad_row);
@@ -40,10 +50,11 @@ esp_err_t dashboard_quote_preview(const char *content);
 #define TODO_ROW_BYTES (TODO_TEXT_WIDTH * TODO_TEXT_HEIGHT / 8)
 #define TODO_JSON_BYTES 8192
 #define TODO_DUE_BYTES 17
+#define TODO_LABEL_BYTES 89
 esp_err_t dashboard_todo_get(char *body, size_t size);
 esp_err_t dashboard_todo_set(const char *body);
 esp_err_t dashboard_todo_render_data(uint8_t *bitmap, unsigned *count, unsigned *done, unsigned *zoom,
-    char due[TODO_MAX_ITEMS][TODO_DUE_BYTES]);
+    char due[TODO_MAX_ITEMS][TODO_DUE_BYTES], char labels[TODO_MAX_ITEMS][TODO_LABEL_BYTES]);
 esp_err_t dashboard_weather_fetch(int64_t deadline, bool *changed);
 bool dashboard_weather_due(bool record_success);
 bool dashboard_weather_offline(void);

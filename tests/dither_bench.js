@@ -1,6 +1,7 @@
 const assert=require('node:assert/strict');
 const {performance}=require('node:perf_hooks');
 const fs=require('node:fs');
+const crypto=require('node:crypto');
 const p=require('../source/main/web_server/www/eink_pipeline.js');
 const width=480,height=720, size=width*height;
 const input=new Uint8ClampedArray(size*4);
@@ -34,7 +35,7 @@ function blur(bytes,sigma){
   for(let i=0;i<arr.length;i+=3)arr.set(p.toLab(out[i],out[i+1],out[i+2]),i);
   return arr;
 }
-const settings={style:'photo',quality:'best',denoise:'balanced',colors:p.PANEL_COLORS};
+const settings={style:'photo',quality:'best',denoise:'balanced',colors:p.PANEL_COLORS,...JSON.parse(process.env.BENCH_OPTIONS||'{}')};
 const base1=blur(input,1),base15=blur(input,1.5);
 const stats=[];
 const panels=[];
@@ -42,6 +43,11 @@ for(const engine of ['legacy','clean','fine','sharp','vivid']){
  const start=performance.now(),q=p.quantize(input,{...settings,engine}),ms=performance.now()-start;
  assert.ok(q.ids.every(v=>palette.has(v)));
  assert.equal(p.makeFrame(q.ids).body.length,172800);
+ if(engine==='legacy'){
+   const hash=crypto.createHash('sha256').update(q.ids).digest('hex');
+   console.log('legacy ids SHA256:',hash);
+   if(!process.env.BENCH_OPTIONS)assert.equal(hash,'4386ce2f913821470c79fe1bab7ec4b24b221b46951df443b364815b39f49e8f');
+ }
  if(engine==='legacy'&&process.argv[3]){
    const old=require(require('node:path').resolve(process.argv[3])).quantize(input,settings);
    assert.deepEqual(old.ids,q.ids);

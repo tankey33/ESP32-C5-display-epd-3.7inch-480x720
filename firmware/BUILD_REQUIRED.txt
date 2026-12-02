@@ -1,0 +1,1 @@
+v2026.12.02.3: The three prebuilt ESP32-C5 images are included. See flash-layout.json and SHA256SUMS.txt. Build-Firmware.bat is optional for rebuilding from source.

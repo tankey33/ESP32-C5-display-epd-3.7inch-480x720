@@ -6,7 +6,7 @@
 #include <stddef.h>
 
 #define WIFI_AP_SSID     "Eink E6 3.7"
-#define WIFI_AP_CHANNEL  1
+#define WIFI_AP_CHANNEL  36
 #define WIFI_AP_URL      "http://192.168.4.1"
 
 typedef enum {
@@ -19,7 +19,6 @@ typedef void (*wifi_mgr_ready_cb_t)(void);
 esp_err_t wifi_mgr_start(void);
 esp_err_t wifi_mgr_show_hotspot(void);
 esp_err_t wifi_mgr_weather_connect(unsigned timeout_ms);
-esp_err_t wifi_mgr_online_connect(unsigned timeout_ms);
 typedef enum {
     WIFI_LEASE_MANAGEMENT, WIFI_LEASE_SYNC, WIFI_LEASE_WEB, WIFI_LEASE_COUNT,
 } wifi_lease_reason_t;

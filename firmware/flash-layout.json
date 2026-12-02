@@ -1,29 +1,27 @@
 {
+  "version": "v2026.12.02.3",
   "chip": "esp32c5",
-  "flash_size": "4MB",
   "flash_mode": "dio",
   "flash_freq": "80m",
-  "esp_idf": "v5.5.4",
-  "upstream_commit": "a34b55b168e0e6e12fc6215c6706e7a850e2d6a4",
+  "flash_size": "4MB",
   "images": [
     {
       "address": "0x2000",
       "file": "bootloader-0x2000.bin",
-      "size": 22128,
-      "sha256": "9e01b51250872ef8a8eda3fb424ec2a4601d1869c6113010e00ae72d3c54b1c8"
+      "sha256": "62a283b161cdee39be54457858409f10aa4f68a03845f809ff89dad41961dfb5",
+      "size": 22128
     },
     {
       "address": "0x8000",
       "file": "partition-table-0x8000.bin",
-      "size": 3072,
-      "sha256": "47b4a1809909f1c636f07a6c57f8c6094a4f1ff8e0280d0428021358b8156c23"
+      "sha256": "47b4a1809909f1c636f07a6c57f8c6094a4f1ff8e0280d0428021358b8156c23",
+      "size": 3072
     },
     {
       "address": "0x10000",
       "file": "hueleaf-app-0x10000.bin",
-      "size": 2898624,
-      "sha256": "d688dfb1b7cefcfd2d2ff3cbf7bee5c768a3f0b2c2cc27fa324b19a163133f89"
+      "sha256": "ecdc3a91b60e02bbc66c8247a4c75cdbf721fcfa508d376da41aad2502098e6b",
+      "size": 2849376
     }
-  ],
-  "version": "v2026.11.30.4"
+  ]
 }

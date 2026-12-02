@@ -9,13 +9,28 @@ static uint8_t frame[480 * 720];
 bool dashboard_local_time(struct tm *now) {*now = sample; return scenario != 1;}
 bool dashboard_weather_ready(void) {return scenario != 1;}
 bool dashboard_weather_is_live(void) {return false;}
-const uint8_t *dashboard_weather_name(void) {return NULL;}
+uint32_t dashboard_weather_fetched_at(void) {struct tm t=sample;return (uint32_t)mktime(&t)-7*3600;}
+bool dashboard_weather_stale(const struct tm *now,unsigned h) {(void)now;(void)h;return scenario==3||scenario==4;}
+
+const uint8_t *dashboard_weather_name(void) {
+    static uint8_t name[WEATHER_NAME_BYTES];
+    if(scenario!=4)return NULL;
+    /* 192×32 满宽标题压力，真实城市位图由原有后台生成。 */
+    memset(name,0,sizeof(name));
+    int pen=0;
+    for(const char *p="中华人民共和国扬州市";*p;){hlf_glyph_t g;unsigned code=next_code(&p);if(!hlf_lookup(code,20,&g))continue;
+        for(int y=0;y<g.height;++y)for(int x=0;x<g.width;++x)if(g.bits[y*g.stride+x/8]&(128>>(x%8))){int xx=pen+g.bearing_x+x,yy=24-g.bearing_y+y;
+            if(xx>=0&&xx<WEATHER_NAME_WIDTH&&yy>=0&&yy<WEATHER_NAME_HEIGHT)name[(yy*WEATHER_NAME_WIDTH+xx)/8]|=128>>(xx%8);}
+        pen+=g.advance;
+    } return name;
+}
 const weather_data_t *dashboard_weather_data(void)
 {
-    static weather_data_t weather = {.year=2026,.month=11,.day=28,.weekday=6,.hour=14,.minute=40,
+    static weather_data_t weather; weather = (weather_data_t) {.year=2026,.month=11,.day=28,.weekday=6,.hour=14,.minute=40,
         .code=2,.temperature=-12,.humidity=87,.wind=15,.direction=45,.aqi=54,.nmc=true,
         .daily={{2,-12,6},{61,1,7},{1,4,12},{0,5,14},{3,3,12},{95,4,10},{45,2,11}}};
     if (scenario == 2) weather.temperature = weather.wind = weather.aqi = WEATHER_MISSING;
+    if (scenario == 4) {weather.humidity=100;weather.wind=99;weather.aqi=500;weather.nmc=false;}
     return &weather;
 }
 bool page_trip_get(const struct tm *date, page_trip_t *trip)
@@ -46,37 +61,24 @@ bool page_lunar_get(const struct tm *now, page_lunar_t *lunar)
     return scenario != 2;
 }
 esp_err_t dashboard_todo_render_data(uint8_t *bitmap, unsigned *count, unsigned *done, unsigned *zoom,
-    char due[TODO_MAX_ITEMS][TODO_DUE_BYTES])
+    char due[TODO_MAX_ITEMS][TODO_DUE_BYTES], char labels[TODO_MAX_ITEMS][TODO_LABEL_BYTES])
 {
-    memset(bitmap, 0, TODO_MAX_ITEMS * TODO_ROW_BYTES);
+    (void)bitmap;
     *count = scenario == 1 ? 0 : 5;
     *done = 2;
     *zoom = 100;
     for (unsigned row = 0; row < *count; ++row) {
-        const uint16_t *glyph = find_glyph(0x4ECA);
-        assert(glyph);
-        for (unsigned col = 0; col < 5; ++col)
-            for (unsigned y = 0; y < 16; ++y)
-                for (unsigned x = 0; x < 16; ++x)
-                    if (glyph[y] & (0x8000 >> x)) {
-                        const unsigned bit = ((y + 4) * TODO_TEXT_WIDTH) + col * 18 + x;
-                        bitmap[row * TODO_ROW_BYTES + bit / 8] |= 0x80 >> (bit % 8);
-                    }
+        strcpy(labels[row], scenario == 2 ? "今天的待办事项较长需要裁剪" : "今天的待办事项");
         strcpy(due[row], "2026-11-28T21:00");
     }
     return 0;
 }
 static bool parse_quote(char *s, const char **fields) {(void)s;(void)fields;return false;}
-static bool sd_quote(size_t day, char *s, const char **fields) {(void)day;(void)s;(void)fields;return false;}
-static void quote_load_state(void) {}
-static esp_err_t quote_save_state(void) {return 0;}
-static unsigned quote_hash(const char *s) {return (unsigned char)*s;}
-static unsigned quote_pick(quote_state_t *state, const uint32_t *ids, size_t n, unsigned d, unsigned r)
-{(void)state;(void)n;(void)d;(void)r;return ids[0];}
+static bool select_quote(unsigned day,char *line,const char **fields){(void)day;(void)line;for(int i=0;i<QUOTE_FIELDS;++i)fields[i]=quotes[0][i];return true;}
 
 static void history_page(void) {history_layout(&sample, scenario == 1 ? -1 : 1);}
 static void quote_page(void) {quote_layout(&sample, scenario == 1 ? -1 : 1);}
-static void state_page(void) {empty_state("读取失败", "请在网页管理");}
+static void state_page(void) {header("状态",INK_STRUCTURE,"",INK_TEXT);empty_state("读取失败", "请在网页管理");}
 static void verify_frame(bool header_expected)
 {
     assert(s_count < sizeof(s_ops) / sizeof(*s_ops));
@@ -111,7 +113,6 @@ static void qr_page(void)
 {
     qr_stream_t *qr = &qr_preview_stream;
     s_wifi_qr = true;
-    s_wifi_status = "Device hotspot";
     qr->title = "Device Wi-Fi";
     qr->url = "http://192.168.4.1";
     strcpy(saved_ssid, "HueLeaf-Setup");
@@ -137,18 +138,39 @@ static int preview(void)
         {"quote",quote_page},{"trip",trip_layout},{"todo",todo_layout},{"status",state_page},
     };
     s_width = 480; s_height = 720;
-    for (size_t i = 0; i < sizeof(pages)/sizeof(*pages); ++i) for (scenario = 0; scenario < 3; ++scenario) {
+    for (size_t i = 0; i < sizeof(pages)/sizeof(*pages); ++i) for (scenario = 0; scenario < 5; ++scenario) {
         s_count = 0;
+        s_info_config=(dashboard_info_config_t){.cache_hours=6,.low_battery=15,.forecast_days=scenario==4?7:6,.source=scenario==4,.include_today=scenario==4,.weather_text=scenario==4};
+        s_low_percent=scenario==4?1:-1;
         pages[i].layout();
+        /* 非刻意叠放的文字墨迹不能交叉；背景、图标及胶囊叠层除外。 */
+        for(size_t a=0;a<s_count;++a)for(size_t b=a+1;b<s_count;++b){
+            const draw_op_t *x=&s_ops[a],*y=&s_ops[b];if(x->shape!=NATIVE_GLYPH||y->shape!=NATIVE_GLYPH)continue;
+            int l=x->x>y->x?x->x:y->x,t=x->y>y->y?x->y:y->y,r=x->x+x->w<y->x+y->w?x->x+x->w:y->x+y->w,bt=x->y+x->h<y->y+y->h?x->y+x->h:y->y+y->h;
+            for(int py=t;py<bt;++py)for(int px=l;px<r;++px)if(ink(x,px-x->x,py-x->y)&&ink(y,px-y->x,py-y->y)){fprintf(stderr,"text collision %s/%d at %d,%d\n",pages[i].name,scenario,px,py);assert(false);}
+        }
+        if(!strcmp(pages[i].name,"weather")&&scenario!=1){
+            int label[3]={0},number[3]={0},base[3]={0},tops[3]={720,720,720};
+            for(size_t k=0;k<s_count;++k){const draw_op_t *op=&s_ops[k];
+                if(op->shape!=NATIVE_GLYPH)continue;
+                ink_box_t b=ink_bounds(op);int left=op->x+b.left,right=op->x+b.right,top=op->y+b.top,bottom=op->y+b.bottom;
+                if(top>=365&&bottom<=478){int c=(left-PAGE_LEFT)*3/PAGE_WIDTH;assert(c>=0&&c<3);assert(right<=PAGE_LEFT+(c+1)*PAGE_WIDTH/3);
+                    if(top>=365&&bottom<=410){assert(op->color==INK_STRUCTURE);label[c]++;}
+                    if(top>=410&&bottom<=438){assert(op->color==INK_TEXT);number[c]++;if(bottom>base[c])base[c]=bottom;if(top<tops[c])tops[c]=top;}
+                }
+                if(top>=662)assert(bottom<=692);
+            }
+            for(int c=0;c<3;c++){assert(label[c]>0&&number[c]>0);assert(base[c]==438);}
+        }
         for (int x = 0; x < 480; ++x) {
             paint_line(x);
             for (int y = 0; y < 720; ++y) frame[y*480+x] = s_column[y];
         }
-        fprintf(stderr, "%s / %d\n", pages[i].name, scenario);
-        verify_frame(strcmp(pages[i].name, "status") != 0);
-        if (scenario && !strcmp(pages[i].name, "status")) continue;
+        fprintf(stderr, "%s / %d: %zu ops\n", pages[i].name, scenario,s_count);
+        verify_frame(true);
+
         char path[64];
-        snprintf(path, sizeof(path), "%s%s.ids", pages[i].name, scenario == 1 ? "-empty" : scenario == 2 ? "-edge" : "");
+        snprintf(path, sizeof(path), "%s%s.ids", pages[i].name, scenario == 1 ? "-empty" : scenario == 2 ? "-edge" : scenario==3?"-stale":scenario==4?"-worst":"");
         save_frame(path);
     }
     qr_page();

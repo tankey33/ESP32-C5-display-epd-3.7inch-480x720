@@ -305,6 +305,7 @@ int qrcode_encode(const char *text, uint8_t *modules, int modules_cap, int *out_
     gf_init();
     data_cw = k_total_cw[ver] - k_ec_cw[ver];
     ec_len = k_ec_cw[ver];
+    if (ec_len <= 0 || ec_len > 32 || data_cw <= 0 || data_cw > (int)sizeof(data)) return 0;
 
     memset(data, 0, sizeof(data));
     put_bits(data, &bit, 4, 0x4);

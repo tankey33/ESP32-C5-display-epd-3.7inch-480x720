@@ -33,5 +33,8 @@ uint16_t axp2101_capacity_mah(void);
 uint16_t axp2101_charge_target_ma(axp2101_chg_pwr_t pwr);
 esp_err_t axp2101_gauge_status(bool *enabled, bool *present, int *soc);
 int axp2101_low_battery_percent(void);
+/* -1 表示当前未知。仅展示用，不改变充电和指示灯。 */
+int axp2101_power_snapshot(bool *usb, bool *charging);
+int axp2101_display_battery(unsigned threshold);
 void axp2101_note_internet_connected(void);
 #endif /* AXP2101_H */

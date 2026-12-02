@@ -16,6 +16,8 @@
 #include "pin_map.h"
 #include "panel_profile.h"
 #include "screen_rotation.h"
+#include "wifi_mgr.h"
+#include "nvs.h"
 
 static const char *TAG = "screen";
 
@@ -35,6 +37,26 @@ typedef struct {
 static screen_ctx_t s_ctx;
 static uint32_t s_display_generation = 1;
 static uint32_t s_refresh_count;
+/* 保持 OTP 默认路径；仅用户上传照片可选择再刷一次，不影响仪表板。 */
+unsigned screen_driver_refresh_policy(void)
+{
+    nvs_handle_t h; uint8_t policy=0;
+    if(nvs_open("display",NVS_READONLY,&h)==ESP_OK){
+        if(nvs_get_u8(h,"refresh_policy",&policy)!=ESP_OK)policy=0;
+        nvs_close(h);
+    }
+    return policy<=3?policy:0;
+}
+esp_err_t screen_driver_set_refresh_policy(unsigned policy)
+{
+    if(policy>3)return ESP_ERR_INVALID_ARG;
+    nvs_handle_t h;esp_err_t err=nvs_open("display",NVS_READWRITE,&h);
+    if(err!=ESP_OK)return err;
+    err=nvs_set_u8(h,"refresh_policy",(uint8_t)policy);
+    if(err==ESP_OK)err=nvs_commit(h);
+    nvs_close(h);return err;
+}
+
 uint32_t screen_driver_refresh_count(void)
 {
     return __atomic_load_n(&s_refresh_count, __ATOMIC_RELAXED);
@@ -179,27 +201,38 @@ static esp_err_t panel_init(void)
     return ESP_OK;
 }
 
-/* Six-ink startup: preserve the existing double reset and E9=01 sequence. */
-static esp_err_t panel_six_color_init(void)
-{
-    ESP_RETURN_ON_ERROR(hw_reset(), TAG, "six-color reset");
-    ESP_RETURN_ON_ERROR(write_cmd(0xE9), TAG, "six-color E9");
-    ESP_RETURN_ON_ERROR(write_data_byte(0x01), TAG, "six-color E9 data");
-    ESP_LOGI(TAG, "six-color init: legacy double reset + E9=01");
-    return ESP_OK;
-}
-
+/* 保留旧六色路径作为对照。实验路径在每次硬复位后显式恢复
+ * 已有面板配置和 OTP 选择，绝不写入未经本面板验证的 RAM LUT。 */
 static esp_err_t select_otp_lut(void)
 {
     ESP_RETURN_ON_ERROR(write_cmd(0x00), TAG, "PSR OTP");
     return write_data(k_lut_otp_setting, sizeof(k_lut_otp_setting));
 }
 
+static esp_err_t panel_six_color_init(bool full_init)
+{
+    ESP_RETURN_ON_ERROR(hw_reset(), TAG, "six-color reset");
+    if (full_init) {
+        ESP_RETURN_ON_ERROR(panel_init(), TAG, "full init");
+        ESP_RETURN_ON_ERROR(wait_busy(), TAG, "full init busy");
+        ESP_RETURN_ON_ERROR(select_otp_lut(), TAG, "full init OTP");
+        ESP_RETURN_ON_ERROR(wait_busy(), TAG, "OTP select busy");
+        ESP_LOGI(TAG, "WAVE init=full profile=%s PSR=0F29 temperature=0x19", EPD037_PROFILE_NAME);
+    } else {
+        ESP_RETURN_ON_ERROR(write_cmd(0xE9), TAG, "six-color E9");
+        ESP_RETURN_ON_ERROR(write_data_byte(0x01), TAG, "six-color E9 data");
+        ESP_LOGI(TAG, "WAVE init=legacy E9=01");
+    }
+    return ESP_OK;
+}
+
 static esp_err_t panel_power_on(void)
 {
+    const TickType_t started = xTaskGetTickCount();
     ESP_RETURN_ON_ERROR(write_cmd(0x04), TAG, "PON");
     ESP_RETURN_ON_ERROR(wait_busy(), TAG, "PON busy");
     delay_ms(10);
+    ESP_LOGI(TAG, "WAVE PON elapsed_ms=%u", (unsigned)((xTaskGetTickCount()-started)*portTICK_PERIOD_MS));
     return ESP_OK;
 }
 
@@ -213,10 +246,12 @@ static esp_err_t panel_refresh_keep(void)
 
 static esp_err_t panel_power_off(void)
 {
+    const TickType_t started = xTaskGetTickCount();
     ESP_RETURN_ON_ERROR(write_cmd(0x02), TAG, "POF");
     ESP_RETURN_ON_ERROR(write_data_byte(0x00), TAG, "POF data");
     ESP_RETURN_ON_ERROR(wait_busy(), TAG, "POF busy");
     delay_ms(20);
+    ESP_LOGI(TAG, "WAVE POF elapsed_ms=%u", (unsigned)((xTaskGetTickCount()-started)*portTICK_PERIOD_MS));
     return ESP_OK;
 }
 
@@ -354,7 +389,7 @@ static esp_err_t fill_screen(screen_color_t color, screen_upload_report_t *repor
     board_spi_lock();
 
     const TickType_t started = xTaskGetTickCount();
-    esp_err_t err = panel_six_color_init();
+    esp_err_t err = panel_six_color_init(false);
     if (err == ESP_OK) err = write_cmd(0x10);
     if (err == ESP_OK) err = wait_busy();
     if (err == ESP_OK) {
@@ -406,7 +441,7 @@ esp_err_t screen_driver_show_frame(const uint8_t *frame, size_t len)
     xSemaphoreTake(s_ctx.lock, portMAX_DELAY);
     board_spi_lock();
 
-    esp_err_t err = panel_six_color_init();
+    esp_err_t err = panel_six_color_init(false);
     if (err == ESP_OK) err = write_cmd(0x10);
     if (err == ESP_OK) err = wait_busy();
     if (err == ESP_OK) {
@@ -430,12 +465,43 @@ esp_err_t screen_driver_show_frame(const uint8_t *frame, size_t len)
 /* All consumers hold the display and board SPI locks. The callback must not
  * re-enter the display driver. A short read is valid; zero/oversized reads fail.
  * Hash only when upload evidence is requested; boot QR avoids that extra work. */
+/* 图标只叠加到送屏数据，不写回照片、文本缓存或上传校验。 */
+static void stamp_wifi(uint8_t *bytes, size_t size, size_t offset, unsigned rotation)
+{
+    const int width = rotation % 180 ? 720 : 480;
+    for (size_t i = 0; i < size; ++i) {
+        const size_t index = offset + i;
+        const int x = 479 - (int)(index / 360);
+        const int y = (int)(index % 360) * 2;
+        for (int bit = 0; bit < 2; ++bit) {
+            const int py = y + bit;
+            const int lx = rotation == 90 ? py : rotation == 270 ? 719 - py : rotation == 180 ? 479 - x : x;
+            const int ly = rotation == 90 ? 479 - x : rotation == 270 ? x : rotation == 180 ? 719 - py : py;
+            if (lx < width - 44 || lx >= width - 8 || ly < 8 || ly >= 38) continue;
+            const int dx = lx - (width - 26), dy = 34 - ly;
+            const int radius = dx * dx + dy * dy;
+            const bool ink = radius <= 6 || (dy > 0 && dx >= -dy && dx <= dy &&
+                ((radius >= 49 && radius <= 81) || (radius >= 144 && radius <= 196) ||
+                 (radius >= 289 && radius <= 361)));
+            if (!ink) continue;
+            const unsigned shift = bit ? 0 : 4;
+            const unsigned original = (bytes[i] >> shift) & 0xFu;
+            const unsigned color = original == SCREEN_COLOR_BLACK || original == SCREEN_COLOR_BLUE ?
+                SCREEN_COLOR_WHITE : SCREEN_COLOR_BLACK;
+            bytes[i] = (bytes[i] & ~(0xFu << shift)) | (color << shift);
+        }
+    }
+}
+
 static esp_err_t stream_bytes(uint8_t *buffer, size_t capacity, size_t remaining,
                               screen_frame_read_cb_t read_cb, void *context,
-                              uint32_t *sent_fnv)
+                              uint32_t *sent_fnv, bool annotate)
 {
     uint32_t hash = 2166136261U;
     size_t sent = 0;
+    const size_t offset = SCREEN_FRAME_BYTES - remaining;
+    const bool wifi = annotate && wifi_mgr_management_active() && wifi_mgr_is_sta_up();
+    const unsigned rotation = screen_rotation_render_orientation();
     while (remaining > 0) {
         const size_t limit = remaining < capacity ? remaining : capacity;
         size_t received = 0;
@@ -444,6 +510,7 @@ static esp_err_t stream_bytes(uint8_t *buffer, size_t capacity, size_t remaining
         if (sent_fnv) {
             for (size_t i = 0; i < received; ++i) hash = (hash ^ buffer[i]) * 16777619U;
         }
+        if (wifi) stamp_wifi(buffer, received, offset + sent, rotation);
         ESP_RETURN_ON_ERROR(write_data(buffer, received), TAG, "stream SPI");
         remaining -= received;
         sent += received;
@@ -460,21 +527,26 @@ static esp_err_t stream_bytes(uint8_t *buffer, size_t capacity, size_t remaining
 
 static esp_err_t show_otp_stream(const uint8_t *head, size_t head_len,
                                  screen_frame_read_cb_t read_cb, void *context,
-                                 screen_before_refresh_cb_t completed, void *completed_ctx)
+                                 screen_before_refresh_cb_t completed, void *completed_ctx, bool annotate, bool full_init, uint32_t *refresh_ms)
 {
+    if (refresh_ms) *refresh_ms = 0;
     if (!s_ctx.inited) return ESP_ERR_INVALID_STATE;
     if (!read_cb || head_len > SCREEN_FRAME_BYTES || (head_len && !head)) return ESP_ERR_INVALID_ARG;
     xSemaphoreTake(s_ctx.lock, portMAX_DELAY);
     board_spi_lock();
-    esp_err_t err = panel_six_color_init();
+    esp_err_t err = panel_six_color_init(full_init);
     if (err == ESP_OK) err = write_cmd(0x10);
     if (err == ESP_OK) err = wait_busy();
     if (err == ESP_OK && head_len) err = write_data(head, head_len);
     if (err == ESP_OK) {
         err = stream_bytes(s_spi_tx, sizeof(s_spi_tx), SCREEN_FRAME_BYTES - head_len,
-                           read_cb, context, NULL);
+                           read_cb, context, NULL, annotate);
     }
-    if (err == ESP_OK) err = panel_refresh();
+    if (err == ESP_OK) {
+        const TickType_t refresh_started = xTaskGetTickCount();
+        err = panel_refresh();
+        if (refresh_ms) *refresh_ms = (xTaskGetTickCount()-refresh_started)*portTICK_PERIOD_MS;
+    }
     err = finish_panel_operation(err);
     board_spi_unlock();
     xSemaphoreGive(s_ctx.lock);
@@ -489,7 +561,7 @@ static esp_err_t show_otp_stream(const uint8_t *head, size_t head_len,
 esp_err_t screen_driver_show_stream_ex(screen_frame_read_cb_t read_cb, void *context,
                                        screen_before_refresh_cb_t before_refresh, void *refresh_ctx)
 {
-    return show_otp_stream(NULL, 0, read_cb, context, before_refresh, refresh_ctx);
+    return show_otp_stream(NULL, 0, read_cb, context, before_refresh, refresh_ctx, true, false, NULL);
 }
 
 uint8_t screen_driver_mono_pair(uint8_t pair, size_t offset)
@@ -505,14 +577,25 @@ uint8_t screen_driver_mono_pair(uint8_t pair, size_t offset)
 
 esp_err_t screen_driver_show_stream(screen_frame_read_cb_t read_cb, void *context)
 {
-    return show_otp_stream(NULL, 0, read_cb, context, NULL, NULL);
+    return show_otp_stream(NULL, 0, read_cb, context, NULL, NULL, true, false, NULL);
+}
+
+/* 测量卡不得叠加 Wi-Fi 图标，保持原始墨色和物理坐标。 */
+esp_err_t screen_driver_show_calibration_ex(screen_frame_read_cb_t read_cb, void *context, bool full_init, uint32_t *refresh_ms)
+{
+    return show_otp_stream(NULL, 0, read_cb, context, NULL, NULL, false, full_init, refresh_ms);
+}
+
+esp_err_t screen_driver_show_calibration(screen_frame_read_cb_t read_cb, void *context)
+{
+    return show_otp_stream(NULL, 0, read_cb, context, NULL, NULL, false, false, NULL);
 }
 
 esp_err_t screen_driver_show_stream_prefaced(const uint8_t *head, size_t head_len,
                                              screen_frame_read_cb_t read_cb, void *context)
 {
     if (!head || !head_len) return ESP_ERR_INVALID_ARG;
-    return show_otp_stream(head, head_len, read_cb, context, NULL, NULL);
+    return show_otp_stream(head, head_len, read_cb, context, NULL, NULL, true, false, NULL);
 }
 
 /* Stream exactly one controller plane. The callback validates the last chunk
@@ -523,7 +606,7 @@ static esp_err_t upload_plane(uint8_t *buffer, size_t capacity,
 {
     ESP_RETURN_ON_ERROR(write_cmd(0x10), TAG, "upload DTM");
     ESP_RETURN_ON_ERROR(wait_busy(), TAG, "upload DTM busy");
-    return stream_bytes(buffer, capacity, SCREEN_FRAME_BYTES, read_cb, context, sent_fnv);
+    return stream_bytes(buffer, capacity, SCREEN_FRAME_BYTES, read_cb, context, sent_fnv, true);
 }
 
 esp_err_t screen_driver_upload(uint32_t expected_generation,
@@ -539,17 +622,24 @@ esp_err_t screen_driver_upload(uint32_t expected_generation,
         xSemaphoreGive(s_ctx.lock);
         return ESP_ERR_INVALID_STATE;
     }
+    const unsigned policy=screen_driver_refresh_policy();
     board_spi_lock();
     const TickType_t started = xTaskGetTickCount();
-    esp_err_t err = panel_six_color_init();
+    ESP_LOGI(TAG, "WAVE upload policy=%u", policy);
+    esp_err_t err = panel_six_color_init(policy == 3);
     if (err == ESP_OK) err = progress(context, SCREEN_UPLOAD_RECEIVING);
     if (err == ESP_OK) err = upload_plane(buffer, capacity, read_cb, context, &report->frame_fnv);
     const TickType_t stage_started = xTaskGetTickCount();
     if (err == ESP_OK) err = progress(context, SCREEN_UPLOAD_REFRESH);
-    if (err == ESP_OK) err = panel_refresh();
-    if (err == ESP_OK) report->completed = true;
+    if (err == ESP_OK && policy==1) {
+        err=panel_power_on();
+        if(err==ESP_OK)err=panel_refresh_keep();
+        if(err==ESP_OK)err=panel_refresh_keep();
+        if(err==ESP_OK)err=panel_power_off();
+    } else if (err == ESP_OK) err = panel_refresh();
     report->refresh_ms = (xTaskGetTickCount() - stage_started) * portTICK_PERIOD_MS;
     err = finish_panel_operation(err);
+    report->completed = err == ESP_OK;
     report->total_ms = (xTaskGetTickCount() - started) * portTICK_PERIOD_MS;
     report->display_generation = screen_driver_generation();
     board_spi_unlock();

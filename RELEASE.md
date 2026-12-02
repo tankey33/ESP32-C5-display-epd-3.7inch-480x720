@@ -4,9 +4,13 @@
 
 推荐标题 **HueLeaf Base 社区固件 · ESP32-C5 3.7 英寸六色墨水屏**
 
-推荐标签 `v2026.11.25.1`
+推荐标签 `v2026.11.30.13`
 
 推荐 Topics `esp32-c5` `esp-idf` `e-paper` `eink` `epd037a02` `hueleaf`
+
+## v2026.11.30.13 候选源码
+
+本次交付为源码和 Windows 编译刷机脚本，无已编译的新版固件。详细变更、测试数据、迁移和风险见 [docs/UPDATE-2026.11.30.13.md](docs/UPDATE-2026.11.30.13.md)。
 
 ## 仓库简介
 
@@ -63,10 +67,19 @@ Built with ESP-IDF v5.5.4. The ZIP includes source, flash images, checksums and 
 
 [排版规范与验证方法](docs/layout-spec.md)
 
-### v2026.11.30.3
+## v2026.12.01.1 — source candidate
 
-整合设备本地源码中的 STA 优先连接和 HTTP 服务调整。补强热点回退时的路由尝试与 Wi-Fi 诊断，保留六色屏排版更新及原有分区、NVS 和 SD 卡数据。
+- 页面信息审计、天气重排、共享统计组件、低电/过期提示分槽；日历、历史、行程、待办、日签和配网页精简。
+- 新增 `/api/display/info` GET/POST 与 `/api/display/info-status` GET，保留原接口；新 NVS 键 `screen_info_v1`，默认 6h / 15% / 6 天，扩展署名、含今天、天气文字关。
+- 保留原厂 OTP、wifi_mgr、main、net_sync、SDK 配置、分区及图像帧。
+- 主机预览与现有测试已运行，未运行 ESP-IDF 构建和实机测试；版权待确认项目见 `docs/data-sources.md`。
 
-### v2026.11.30.4
 
-保留 .3 的 Wi-Fi 重连和地址显示修复，压缩后台首页并分块发送较大的内置资源。修复 HTTP 已响应但首页正文传输超时的情况。
+## v2026.12.02.1 (candidate)
+照片泛白修复、原生色卡、校准追踪及 FrameFilm 驱动对照。见 [完整记录](docs/UPDATE-2026.12.02.1.md)。
+
+## v2026.12.02.2 (candidate)
+本机实拍色板及混色模型、七种模式、四组前帧对照。源码候选版，需本机编译和实机测试。见 [报告](docs/UPDATE-2026.12.02.2.md)。
+
+## v2026.12.02.3
+新增完整初始化策略、独立色卡 A/B 对照、刷新阶段记录与实拍相对色差工具。默认使用原厂 OTP 和旧初始化策略。修复电量标签缓冲区的编译错误。ESP-IDF 5.5.4 构建和三镜像校验通过，完整初始化的实机显示效果待复测。[技术报告](docs/UPDATE-2026.12.02.3.md) · [Windows 刷机](docs/windows-flashing.md)。

@@ -1,14 +1,29 @@
 # HueLeaf Base 社区固件 · ESP32‑C5 六色墨水屏
 
+当前版本 [v2026.12.02.3](https://github.com/tankey33/ESP32-C5-display-epd-3.7inch-480x720/releases/tag/v2026.12.02.3) 提供预编译固件和 Windows 一键刷机程序。Windows 解压后运行 `HueLeaf-Flash.bat`，选择发布附件中的 `HueLeaf-2026.12.02.3-firmware.zip`。macOS 可使用本文的 esptool 命令和包内三个镜像。
+
+
 [English](README.en.md) · [发行说明](RELEASE.md) · [第三方声明](NOTICE.md)
 
 将鱼鹰光电（OSPTEK）的彩叶 HueLeaf Base 改成可离线使用的桌面信息屏。板子用原有的 3.7 英寸、480×720 六色 EPD037A02，手机或电脑可通过设备自带的网页后台管理。平时 Wi‑Fi 关闭，屏幕保留上次画面。需要传图、修改待办或更新资料时，长按 BOOT 开启临时 Wi‑Fi。
 
-这是社区二次开发版本，基于 OSPTEK 的 `examples/3.7einkDvb`，上游提交为 `a34b55b168e0e6e12fc6215c6706e7a850e2d6a4`。源码使用 ESP‑IDF **v5.5.4**。本发布包把原开发版的小字点阵换成 Noto Sans CJK SC Bold，固件和随包源码来自同一次构建。
+这是社区二次开发版本，基于 OSPTEK 的 `examples/3.7einkDvb`，上游提交为 `a34b55b168e0e6e12fc6215c6706e7a850e2d6a4`。源码使用 ESP‑IDF **v5.5.4**。本发布包采用 Noto Sans CJK SC Bold 点阵，并包含通过 ESP-IDF 5.5.4 构建的引导程序、分区表和应用镜像。
 
 - [原厂 HueLeaf Base 项目、原理图及出厂固件](https://gitee.com/osptek/devkit-hueleaf_base)
 - [EPD037A02 屏幕资料](https://gitee.com/osptek/display-epd-3.7inch-480x720/tree/main/versions/EPD037A02)
 - [ESP‑IDF v5.5.4](https://github.com/espressif/esp-idf/tree/v5.5.4)
+
+## v2026.11.30.13 · 原生字体、照片与日签（候选源码）
+
+基于用户要求的 v2026.11.26.2 的显示分支后继 v2026.11.30.2（两次显示相关提交）；保留该基线的 Wi-Fi、net_sync、主任务、分区表和 sdkconfig，不引入 .11/.12 的网络改动。已完成主机测试，尚未在 ESP-IDF 5.5.4 编译或上板验收。
+
+- 设备仪表板使用原生 20～128 px 字形，待办不再放大旧位图；旧 TODO.JSN 和传图帧格式兼容。常用字库内置，安装无需额外 SD 文件。罕见字符暂以方框显示。`tools/make_fonts.py` 可离线生成额外字符字库；SD 字库动态装载尚未实现，不能只复制 FONT.BIN 就宣称生效。
+- 照片「细腻／锐利／鲜艳」采用新 Worker 算法，经典路径保持一致。默认色板只是近似值；手机耗时和实物色差需复测。
+- 日签支持顺序与随机、今日快照、整轮进度和重置；旧 TSV 保持原格式。NVS 保存 `quotes/state_v2`；最多 128 条唯一有效句签参与选择。
+- 设置 → 高级刷新设置：标准（默认 OTP）、清晰（实验性同帧二次 DRF，仅直接上传）、省时（单次，物理刷新时长不变）。未验证的自定义 LUT 不写入控制器。
+- Windows：使用 [一键刷机指南](docs/windows-flashing.md)。保留原分区布局，刷机程序不执行全片擦除。
+
+详见 [本次变更与测试](docs/UPDATE-2026.11.30.13.md)、[波形研究](docs/waveform-notes.md)、[页面预览](docs/preview/layout/)。
 
 ## v2026.11.25.1 · 联网同步与六色照片
 
@@ -276,10 +291,16 @@ macOS 把 `COM4` 换成实际的 `/dev/cu.*` 端口。需要编译并写入引�
 - 配网二维码旋转时会重新计算大小，为热点和地址保留空间。兼容原有 SD 文件、配置与帧格式。
 - [排版规范与预览](docs/layout-spec.md)
 
-### v2026.11.30.3
+## v2026.12.01.1 信息精简候选版
 
-长按 BOOT 时优先连接已保存的路由器，成功后显示设备当前的局域网 HTTP 地址。路由器不可用时，配网热点从 2.4 GHz 信道 1 启动。串口记录配网启动错误及断线原因。
+天气页六天预报、统一统计格、低电池状态槽、过期提示与来源分槽；显示高级区可配置缓存 1–72 小时、低电 5–50%、预报 5–7 天、含今天、天气文字和扩展来源。必要短署名保留。新 NVS 键 `screen_info_v1` 自动默认，不变更旧键、分区、天气缓存和照片帧。见 [审计](docs/screen-content-audit.md)、[数据来源](docs/data-sources.md)、[布局规范](docs/layout-spec.md)。本包为源码候选版，先运行 `python tests/layout_check.py` 及 `Build-Firmware.bat`，实际编译和硬件后台回归通过后再发布。
 
-### v2026.11.30.4
 
-后台首页使用 GZIP 压缩，较大的内置网页资源以小块传输，改善设备已联网但浏览器收不到完整页面的问题。
+## v2026.12.02.1 照片校色与诊断
+设置页新增原生六色、混色阶梯和矩阵，导出追踪 JSON；照片默认保色细腻。详见 [升级报告](docs/UPDATE-2026.12.02.1.md)。保持 OTP 波形和网络配置。候选源码，需本机编译实测。
+
+## v2026.12.02.2 (candidate)
+本机三张实拍色卡估计、12组混色响应与七种照片模式，保留经典及旧细腻。见 [升级报告](docs/UPDATE-2026.12.02.2.md)。
+
+## v2026.12.02.3
+屏幕驱动完整初始化实验、同帧 A/B 对照、波形阶段追踪及实拍相对色差比较。默认保持原厂 OTP 与旧策略，完整初始化可用于实验对照。详见 [报告](docs/UPDATE-2026.12.02.3.md)。

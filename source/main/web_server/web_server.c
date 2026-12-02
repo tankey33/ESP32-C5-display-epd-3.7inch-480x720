@@ -32,9 +32,6 @@ static const char *TAG = "web";
 static TickType_t s_last_activity;
 static bool s_user_request_active;
 
-#define ASSET_CACHE_HDR "public, max-age=604800"
-#define ASSET_ETAG_HDR  "\"v2026.11.30.2-opt1\""
-
 void web_server_note_activity(void)
 {
     __atomic_store_n(&s_last_activity, xTaskGetTickCount(), __ATOMIC_RELAXED);
@@ -61,7 +58,21 @@ static portMUX_TYPE s_job_lock = portMUX_INITIALIZER_UNLOCKED;
 static volatile job_phase_t s_job_phase = JOB_IDLE;
 static esp_err_t s_job_err = ESP_OK;
 static TaskHandle_t s_job_task;
+#include "../screen_driver/calibration_card.h"
 static int s_calibration_ink;
+static bool s_calibration_full_init;
+typedef struct { unsigned card; size_t offset; uint32_t hash; } cal_reader_t;
+static esp_err_t calibration_read(void *context,uint8_t *buffer,size_t capacity,size_t *received)
+{
+    cal_reader_t *c=context;
+    size_t n=SCREEN_FRAME_BYTES-c->offset;
+    if(n>capacity)n=capacity;
+    for(size_t i=0;i<n;i++) {
+        buffer[i]=calibration_byte(c->card,c->offset+i);
+        c->hash=(c->hash^buffer[i])*16777619U;
+    }
+    c->offset+=n; *received=n; return ESP_OK;
+}
 static uint32_t s_job_id;
 static job_kind_t s_job_kind;
 static screen_upload_report_t s_upload_report;
@@ -91,6 +102,7 @@ static void log_heap_stats(const char *event, uint32_t id)
              event, (unsigned)id, (unsigned)free8, (unsigned)min8, (unsigned)largest8,
              (unsigned)free_internal, (unsigned)largest_internal);
 }
+
 
 static esp_err_t send_json(httpd_req_t *req, const char *json);
 static void frame_job_task(void *arg);
@@ -136,6 +148,8 @@ static void finish_job(esp_err_t err, const screen_upload_report_t *report)
     portEXIT_CRITICAL(&s_job_lock);
 }
 
+/* Append one contract to both job polling and the asynchronous OTP result.
+ * Zero hashes mean no complete successful source transmission was recorded. */
 static esp_err_t send_report_json(httpd_req_t *req, char *json, size_t capacity, int used,
                                   const screen_upload_report_t *report, const char *sequence)
 {
@@ -175,50 +189,21 @@ static esp_err_t send_job_json(httpd_req_t *req)
         kind == JOB_CLEAR_SCREEN ? "otp6-clear-v1" : FRAME_FORMAT);
 }
 
-extern const uint8_t index_html_start[]        asm("_binary_index_html_gz_start");
-extern const uint8_t index_html_end[]          asm("_binary_index_html_gz_end");
+extern const uint8_t index_html_start[]        asm("_binary_index_html_start");
+extern const uint8_t index_html_end[]          asm("_binary_index_html_end");
 extern const uint8_t pipeline_js_start[]       asm("_binary_eink_pipeline_js_start");
 extern const uint8_t pipeline_js_end[]         asm("_binary_eink_pipeline_js_end");
 extern const uint8_t vue_js_start[]            asm("_binary_vue_global_prod_js_gz_start");
 extern const uint8_t vue_js_end[]              asm("_binary_vue_global_prod_js_gz_end");
 
-static bool check_etag_match(httpd_req_t *req)
-{
-    char if_none_match[64] = {0};
-    if (httpd_req_get_hdr_value_str(req, "If-None-Match", if_none_match, sizeof(if_none_match)) == ESP_OK) {
-        if (strcmp(if_none_match, ASSET_ETAG_HDR) == 0) {
-            httpd_resp_set_status(req, "304 Not Modified");
-            httpd_resp_set_hdr(req, "ETag", ASSET_ETAG_HDR);
-            httpd_resp_set_hdr(req, "Cache-Control", ASSET_CACHE_HDR);
-            httpd_resp_send(req, NULL, 0);
-            return true;
-        }
-    }
-    return false;
-}
-
 static esp_err_t send_embedded(httpd_req_t *req, const uint8_t *start, const uint8_t *end,
                                const char *type, const char *cache)
 {
-    if (cache && strstr(cache, "max-age") && check_etag_match(req)) {
-        return ESP_OK;
-    }
     const size_t len = (size_t)(end - start);
     httpd_resp_set_type(req, type);
-    if (cache && strstr(cache, "max-age")) {
-        httpd_resp_set_hdr(req, "ETag", ASSET_ETAG_HDR);
-    }
     httpd_resp_set_hdr(req, "Cache-Control", cache ? cache : "no-cache");
-    /* 避免一次发送大块静态资源导致 TCP 发送窗口阻塞。 */
-    const size_t block_size = 1024;
-    if (len <= block_size) return httpd_resp_send(req, (const char *)start, len);
-    for (size_t offset = 0; offset < len; offset += block_size) {
-        const size_t remaining = len - offset;
-        const size_t block = remaining < block_size ? remaining : block_size;
-        const esp_err_t err = httpd_resp_send_chunk(req, (const char *)start + offset, block);
-        if (err != ESP_OK) return err;
-    }
-    return httpd_resp_send_chunk(req, NULL, 0);
+    /* A failed response must propagate so IDF can retire the bad session. */
+    return httpd_resp_send(req, (const char *)start, len);
 }
 
 static esp_err_t send_json(httpd_req_t *req, const char *json)
@@ -238,8 +223,7 @@ extern const uint8_t weather_end[] asm("_binary_weather_js_end");
 
 static esp_err_t weather_script_get(httpd_req_t *req)
 {
-    return send_embedded(req, weather_start, weather_end,
-                         "application/javascript; charset=utf-8", ASSET_CACHE_HDR);
+    return send_embedded(req, weather_start, weather_end, "application/javascript; charset=utf-8", "no-store");
 }
 
 static esp_err_t read_json_body(httpd_req_t *req, char *body, size_t capacity)
@@ -401,11 +385,9 @@ static esp_err_t place_catalog_get(httpd_req_t *req)
 {
     extern const char catalog_start[] asm("_binary_place_catalog_gz_start");
     extern const char catalog_end[] asm("_binary_place_catalog_gz_end");
-    if (check_etag_match(req)) return ESP_OK;
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    httpd_resp_set_hdr(req, "ETag", ASSET_ETAG_HDR);
-    httpd_resp_set_hdr(req, "Cache-Control", ASSET_CACHE_HDR);
+    httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=86400");
     return httpd_resp_send(req, catalog_start, catalog_end - catalog_start);
 }
 
@@ -413,11 +395,9 @@ static esp_err_t lunar_script(httpd_req_t *req)
 {
     extern const char lunar_script_start[] asm("_binary_lunar_web_gz_start");
     extern const char lunar_script_end[] asm("_binary_lunar_web_gz_end");
-    if (check_etag_match(req)) return ESP_OK;
     httpd_resp_set_type(req, "application/javascript; charset=utf-8");
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    httpd_resp_set_hdr(req, "ETag", ASSET_ETAG_HDR);
-    httpd_resp_set_hdr(req, "Cache-Control", ASSET_CACHE_HDR);
+    httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=86400");
     return httpd_resp_send(req, lunar_script_start, lunar_script_end - lunar_script_start);
 }
 
@@ -466,6 +446,20 @@ static esp_err_t history_get(httpd_req_t *req)
     return err;
 }
 
+static esp_err_t refresh_policy_handler(httpd_req_t *req)
+{
+    if(req->method==HTTP_POST){
+        char body[32];
+        if(read_json_body(req,body,sizeof(body))!=ESP_OK||strlen(body)!=1||body[0]<'0'||body[0]>'3')
+            return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"invalid refresh policy");
+        if(screen_driver_set_refresh_policy((unsigned)(body[0]-'0'))!=ESP_OK)
+            return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"could not save refresh policy");
+    }
+    char json[96];
+    snprintf(json,sizeof(json),"{\"policy\":%u,\"waveform\":\"OTP\",\"custom_lut_supported\":false}",screen_driver_refresh_policy());
+    return send_json(req,json);
+}
+
 static esp_err_t display_style(httpd_req_t *req)
 {
     if (req->method == HTTP_POST) {
@@ -488,6 +482,49 @@ static esp_err_t display_style(httpd_req_t *req)
     return send_json(req, json);
 }
 
+/* 只增加独立配置接口，旧 display/style 与 status 的字段保持兼容。 */
+static esp_err_t screen_info_handler(httpd_req_t *req)
+{
+    dashboard_info_config_t c=dashboard_info_get();
+    if(req->method==HTTP_POST){
+        char body[256];
+        if(read_json_body(req,body,sizeof(body))!=ESP_OK)
+            return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"invalid screen info");
+        cJSON *j=cJSON_ParseWithOpts(body,NULL,true);
+        const cJSON *h=cJSON_GetObjectItemCaseSensitive(j,"cache_hours"), *b=cJSON_GetObjectItemCaseSensitive(j,"low_battery"),
+            *d=cJSON_GetObjectItemCaseSensitive(j,"forecast_days"), *s=cJSON_GetObjectItemCaseSensitive(j,"source"),
+            *t=cJSON_GetObjectItemCaseSensitive(j,"include_today"), *w=cJSON_GetObjectItemCaseSensitive(j,"weather_text");
+        bool ok=cJSON_IsObject(j)&&cJSON_IsNumber(h)&&h->valuedouble==h->valueint&&h->valueint>=1&&h->valueint<=72&&
+            cJSON_IsNumber(b)&&b->valuedouble==b->valueint&&b->valueint>=5&&b->valueint<=50&&
+            cJSON_IsNumber(d)&&d->valuedouble==d->valueint&&d->valueint>=5&&d->valueint<=7&&
+            cJSON_IsBool(s)&&cJSON_IsBool(t)&&cJSON_IsBool(w);
+        if(ok)c=(dashboard_info_config_t){.cache_hours=h->valueint,.low_battery=b->valueint,.forecast_days=d->valueint,
+            .source=cJSON_IsTrue(s),.include_today=cJSON_IsTrue(t),.weather_text=cJSON_IsTrue(w)};
+        cJSON_Delete(j);
+        if(!ok)return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"invalid screen info");
+        if(dashboard_info_set(c)!=ESP_OK)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"save failed");
+    }
+    char json[220];
+    snprintf(json,sizeof(json),"{\"cache_hours\":%u,\"low_battery\":%u,\"forecast_days\":%u,\"source\":%s,\"include_today\":%s,\"weather_text\":%s,\"precipitation_available\":false}",
+        (unsigned)c.cache_hours,(unsigned)c.low_battery,(unsigned)c.forecast_days,c.source?"true":"false",c.include_today?"true":"false",c.weather_text?"true":"false");
+    return send_json(req,json);
+}
+
+static esp_err_t screen_info_status(httpd_req_t *req)
+{
+    struct tm now, last;
+    const time_t fetched=dashboard_weather_fetched_at();
+    char stamp[24]="";bool usb=false,charging=false;
+    int soc=axp2101_power_snapshot(&usb,&charging);
+    if(fetched>0&&localtime_r(&fetched,&last))strftime(stamp,sizeof(stamp),"%Y-%m-%d %H:%M",&last);
+    const char *provider=dashboard_weather_provider();
+    const bool stale=dashboard_weather_stale(dashboard_local_time(&now)?&now:NULL,dashboard_info_get().cache_hours);
+    char json[448];
+    snprintf(json,sizeof(json),"{\"version\":\"v2026.12.01.1\",\"build\":\"%s %s\",\"provider\":\"%s\",\"aqi_standard\":\"%s\",\"fetched\":\"%s\",\"stale\":%s,\"soc\":%d,\"usb\":%s,\"charging\":%s}",
+        __DATE__,__TIME__,provider,!dashboard_weather_ready()?"none":!strcmp(provider,"NMC")?"CN AQI":"US AQI",stamp,stale?"true":"false",soc,usb?"true":"false",charging?"true":"false");
+    return send_json(req,json);
+}
+
 static esp_err_t weather_policy(httpd_req_t *req)
 {
     if (req->method == HTTP_POST) {
@@ -503,20 +540,26 @@ static esp_err_t weather_policy(httpd_req_t *req)
 
 static esp_err_t quote_settings_handler(httpd_req_t *req)
 {
-    int action = -1;
-    if (req->method == HTTP_POST) {
+    int action=-1;
+    if(req->method==HTTP_POST){
         char body[8];
-        if (read_json_body(req, body, sizeof(body)) != ESP_OK ||
-                strlen(body) != 1 || body[0] < '0' || body[0] > '2')
-            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "无效的日签设置");
-        action = body[0] - '0';
+        if(!strcmp(req->uri,"/api/quotes/reset")&&req->content_len==0) action=2;
+        else if(read_json_body(req,body,sizeof(body))!=ESP_OK||strlen(body)!=1||body[0]<'0'||body[0]>'2')
+            return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"无效的日签设置");
+        else action=body[0]-'0';
+        if((!strcmp(req->uri,"/api/quotes/mode")&&action>1)||(!strcmp(req->uri,"/api/quotes/reset")&&action!=2))
+            return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"无效的日签设置");
     }
-    unsigned mode, used;
-    if (dashboard_quote_settings(action, &mode, &used) != ESP_OK)
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "日签进度读写失败");
-    char json[64];
-    snprintf(json, sizeof(json), "{\"mode\":%u,\"used\":%u}", mode, used);
-    return send_json(req, json);
+    unsigned mode,used,total;char today[512];bool truncated;
+    if(dashboard_quote_settings(action,&mode,&used,&total,today,sizeof(today),&truncated)!=ESP_OK)
+        return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"日签进度读写失败");
+    cJSON *json=cJSON_CreateObject();
+    if(!json)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"no memory");
+    cJSON_AddNumberToObject(json,"mode",mode);cJSON_AddNumberToObject(json,"used",used);cJSON_AddNumberToObject(json,"total",total);
+    cJSON_AddStringToObject(json,"today",today);cJSON_AddBoolToObject(json,"truncated",truncated);
+    char *encoded=cJSON_PrintUnformatted(json);cJSON_Delete(json);
+    if(!encoded)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"no memory");
+    esp_err_t ret=send_json(req,encoded);free(encoded);return ret;
 }
 
 static esp_err_t quotes_get(httpd_req_t *req)
@@ -632,7 +675,6 @@ static esp_err_t refresh_mode_post(httpd_req_t *req)
 
 static esp_err_t root_get_handler(httpd_req_t *req)
 {
-    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
     return send_embedded(req, index_html_start, index_html_end, "text/html; charset=utf-8", "no-cache");
 }
 
@@ -640,7 +682,7 @@ static esp_err_t vue_get_handler(httpd_req_t *req)
 {
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
     return send_embedded(req, vue_js_start, vue_js_end,
-                         "application/javascript; charset=utf-8", ASSET_CACHE_HDR);
+                         "application/javascript; charset=utf-8", "public, max-age=86400");
 }
 
 extern const uint8_t app_css_start[] asm("_binary_app_css_gz_start");
@@ -653,20 +695,18 @@ extern const uint8_t worker_js_end[] asm("_binary_eink_worker_js_end");
 static esp_err_t app_css_get(httpd_req_t *req)
 {
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    return send_embedded(req, app_css_start, app_css_end, "text/css; charset=utf-8", ASSET_CACHE_HDR);
+    return send_embedded(req, app_css_start, app_css_end, "text/css; charset=utf-8", "no-cache");
 }
 
 static esp_err_t app_js_get(httpd_req_t *req)
 {
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    return send_embedded(req, app_js_start, app_js_end,
-                         "application/javascript; charset=utf-8", ASSET_CACHE_HDR);
+    return send_embedded(req, app_js_start, app_js_end, "application/javascript; charset=utf-8", "no-cache");
 }
 
 static esp_err_t worker_js_get(httpd_req_t *req)
 {
-    return send_embedded(req, worker_js_start, worker_js_end,
-                         "application/javascript; charset=utf-8", ASSET_CACHE_HDR);
+    return send_embedded(req, worker_js_start, worker_js_end, "application/javascript; charset=utf-8", "no-cache");
 }
 
 static esp_err_t sync_handler(httpd_req_t *req)
@@ -764,10 +804,8 @@ static esp_err_t palette_handler(httpd_req_t *req)
 
 static esp_err_t pipeline_get_handler(httpd_req_t *req)
 {
-    if (check_etag_match(req)) return ESP_OK;
     httpd_resp_set_type(req, "application/javascript; charset=utf-8");
-    httpd_resp_set_hdr(req, "ETag", ASSET_ETAG_HDR);
-    httpd_resp_set_hdr(req, "Cache-Control", ASSET_CACHE_HDR);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     esp_err_t err = httpd_resp_send_chunk(req, (const char *)pipeline_js_start,
                                         pipeline_js_end - pipeline_js_start);
     if (err != ESP_OK) return err;
@@ -836,6 +874,9 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     if (tail < 0 || (size_t)tail >= sizeof(json) - used) return ESP_FAIL;
     return send_json(req, json);
 }
+
+
+
 
 static size_t append_charge_json(char *json, size_t capacity, size_t used)
 {
@@ -965,6 +1006,7 @@ static esp_err_t wifi_connect_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* Validate each six-ink chunk before writing it to controller RAM. */
 static esp_err_t receive_frame_chunk(void *context, uint8_t *buffer,
                                      size_t capacity, size_t *received)
 {
@@ -1041,6 +1083,8 @@ static void frame_job_task(void *arg)
             ESP_LOGI(TAG, "frame id=%u end %s bytes=%u",
                      (unsigned)rx.id, esp_err_to_name(err), (unsigned)rx.bytes);
             log_heap_stats("frame-end", rx.id);
+            /* Publish the completed baseline before the browser receives its
+             * receipt and can immediately verify or reuse that baseline. */
             finish_job(err, &report);
             if (err == ESP_OK) {
                 char json[384];
@@ -1052,6 +1096,7 @@ static void frame_job_task(void *arg)
                 (void)send_report_json(rx.req, json, sizeof(json), used, &report, FRAME_FORMAT);
             } else {
                 httpd_resp_send_err(rx.req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(err));
+                /* Discard any unread body before the async request releases its socket. */
                 shutdown(httpd_req_to_sockfd(rx.req), SHUT_RDWR);
             }
             const esp_err_t complete = httpd_req_async_handler_complete(rx.req);
@@ -1062,7 +1107,14 @@ static void frame_job_task(void *arg)
             report.display_generation = screen_driver_generation();
             finish_job(err, &report);
         } else if (kind == JOB_CALIBRATE) {
-            err = s_calibration_ink < 0 ? screen_rotation_redraw_current() :
+            if (s_calibration_ink >= 10) {
+                cal_reader_t c={.card=(unsigned)(s_calibration_ink-10),.hash=2166136261U};
+                int64_t start=esp_timer_get_time();
+                err=screen_driver_show_calibration_ex(calibration_read,&c,s_calibration_full_init,&report.refresh_ms);
+                report.total_ms=(uint32_t)((esp_timer_get_time()-start)/1000);
+                if(err==ESP_OK)report.frame_fnv=c.hash;
+                ESP_LOGI(TAG,"CAL card=%u init=%s bytes=%u fnv=%08x elapsed_ms=%u result=%s",c.card,s_calibration_full_init?"full":"legacy",(unsigned)c.offset,(unsigned)c.hash,(unsigned)report.total_ms,esp_err_to_name(err));
+            } else err = s_calibration_ink < 0 ? screen_rotation_redraw_current() :
                 screen_driver_fill((screen_color_t)s_calibration_ink);
             report.completed = err == ESP_OK;
             report.display_generation = screen_driver_generation();
@@ -1337,6 +1389,7 @@ static esp_err_t frame_post_handler(httpd_req_t *req)
     ESP_LOGI(TAG, "frame id=%u format=%s quality=%s bytes=%u",
              (unsigned)rx.id, format, quality, (unsigned)req->content_len);
     log_heap_stats("frame-start", rx.id);
+    /* The worker owns first byte through POF and response; HTTP stays available. */
     xTaskNotifyGive(s_job_task);
     return ESP_OK;
 }
@@ -1368,18 +1421,29 @@ static esp_err_t clear_post_handler(httpd_req_t *req)
 
 static esp_err_t calibration_post(httpd_req_t *req)
 {
-    char query[24], value[12];
+    char query[48], value[12], wave[8];
     if (req->content_len || httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
             httpd_query_key_value(query, "ink", value, sizeof(value)) != ESP_OK)
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "缺少校准色号");
     const bool restore = strcmp(value, "restore") == 0;
-    if (!restore && (strlen(value) != 1 || !strchr("012356", value[0])))
+    const int card = strcmp(value,"card0")==0?0:strcmp(value,"card1")==0?1:strcmp(value,"card2")==0?2:-1;
+    if (!restore && card<0 && (strlen(value) != 1 || !strchr("012356", value[0])))
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "校准色号无效");
+    bool full_init = false;
+    const esp_err_t wave_err = httpd_query_key_value(query, "wave", wave, sizeof(wave));
+    if (wave_err == ESP_OK) {
+        if (card < 0 || (strcmp(wave,"full") != 0 && strcmp(wave,"legacy") != 0))
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid waveform test");
+        full_init = strcmp(wave,"full") == 0;
+    } else if (wave_err != ESP_ERR_NOT_FOUND) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid waveform test");
+    }
     if (!begin_job(JOB_CALIBRATE)) {
         httpd_resp_set_status(req, "409 Conflict");
         return send_json(req, "{\"ok\":false,\"message\":\"屏幕忙，请稍后再试\"}");
     }
-    s_calibration_ink = restore ? -1 : value[0] - '0';
+    s_calibration_full_init = full_init;
+    s_calibration_ink = restore ? -1 : card>=0 ? 10+card : value[0] - '0';
     portENTER_CRITICAL(&s_job_lock);
     s_job_phase = JOB_REFRESH;
     s_job_step = "calibrate";
@@ -1416,11 +1480,11 @@ esp_err_t web_server_start(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = 80;
-    config.max_uri_handlers = 58;
+    config.max_uri_handlers = 64;
     config.stack_size = 12288;
     config.max_open_sockets = 7;
     config.recv_wait_timeout = 5;
-    config.send_wait_timeout = 6;
+    config.send_wait_timeout = 8;
     config.lru_purge_enable = true;
 
     esp_log_level_set("httpd_txrx", ESP_LOG_ERROR);
@@ -1454,6 +1518,11 @@ esp_err_t web_server_start(void)
         { .uri = "/api/weather/policy", .method = HTTP_POST, .handler = weather_policy },
         { .uri = "/api/display/schedule", .method = HTTP_GET, .handler = schedule_get },
         { .uri = "/api/display/schedule", .method = HTTP_POST, .handler = schedule_post },
+        { .uri = "/api/display/refresh-policy", .method = HTTP_GET, .handler = refresh_policy_handler },
+        { .uri = "/api/display/refresh-policy", .method = HTTP_POST, .handler = refresh_policy_handler },
+        { .uri = "/api/display/info", .method = HTTP_GET, .handler = screen_info_handler },
+        { .uri = "/api/display/info", .method = HTTP_POST, .handler = screen_info_handler },
+        { .uri = "/api/display/info-status", .method = HTTP_GET, .handler = screen_info_status },
         { .uri = "/api/display/style", .method = HTTP_GET, .handler = display_style },
         { .uri = "/api/display/style", .method = HTTP_POST, .handler = display_style },
         { .uri = "/api/trips", .method = HTTP_GET, .handler = trips_handler },
@@ -1473,6 +1542,8 @@ esp_err_t web_server_start(void)
         { .uri = "/api/quotes", .method = HTTP_POST, .handler = quotes_post },
         { .uri = "/api/quotes/settings", .method = HTTP_GET, .handler = quote_settings_handler },
         { .uri = "/api/quotes/settings", .method = HTTP_POST, .handler = quote_settings_handler },
+        { .uri = "/api/quotes/mode", .method = HTTP_POST, .handler = quote_settings_handler },
+        { .uri = "/api/quotes/reset", .method = HTTP_POST, .handler = quote_settings_handler },
         { .uri = "/api/quotes/show", .method = HTTP_POST, .handler = quote_show_post },
         { .uri = "/api/status", .method = HTTP_GET, .handler = status_get_handler },
         { .uri = "/api/wifi/scan", .method = HTTP_GET, .handler = wifi_scan_handler },

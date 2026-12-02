@@ -1,8 +1,22 @@
 # HueLeaf Base Community Firmware
 
+Current release [v2026.12.02.3](https://github.com/tankey33/ESP32-C5-display-epd-3.7inch-480x720/releases/tag/v2026.12.02.3) includes verified flash images and a Windows flasher. Run `HueLeaf-Flash.bat` and select the released `HueLeaf-2026.12.02.3-firmware.zip`. On macOS, use the esptool commands below and the bundled images. See the [Windows guide](docs/windows-flashing.md).
+
+
 [简体中文](README.md) · [GitHub release notes](RELEASE.md) · [Third-party notices](NOTICE.md)
 
 An ESP-IDF firmware fork for OSPTEK's HueLeaf Base, an ESP32-C5 board with 4 MB flash, a PCF8563 RTC, a microSD slot, and a 3.7-inch 480 × 720 six-color EPD037A02 panel. It builds on the manufacturer's `examples/3.7einkDvb` project at commit `a34b55b168e0e6e12fc6215c6706e7a850e2d6a4`. [Original project](https://gitee.com/osptek/devkit-hueleaf_base) · [Panel documentation](https://gitee.com/osptek/display-epd-3.7inch-480x720/tree/main/versions/EPD037A02)
+
+## v2026.11.30.13 · Native glyphs, photos and quotes (source candidate)
+
+Built on the verified v2026.11.30.2 display-only descendant of v2026.11.26.2. Wi-Fi, sync, main task, partition table and sdkconfig remain unchanged from that base. No ESP-IDF build or hardware acceptance has been run here. Run Build-Firmware.bat before flashing; do not erase NVS or SD data.
+
+- Native 20–128 px embedded glyphs; legacy bitmap scaling removed from dashboard text and to-do labels. Unsupported characters fall back to a box. The offline full-font generator is included, but SD FONT.BIN runtime loading and upload are not implemented.
+- Linear-light Lanczos, OKLab output sharpening, calibrated tetrahedral lookup, blue-noise and edge-aware diffusion for the new photo presets. The classic quantizer is unchanged for the tested fixture; the packed frame format is unchanged.
+- Persistent sequential/random quote rounds and same-day snapshot; up to 128 unique entries. The existing TSV HTTP response is preserved, with a separate settings endpoint.
+- Standard OTP is default. Experimental clear mode repeats the uploaded frame; time-saving mode still uses one full OTP refresh. Custom LUT and sensor temperature compensation are not enabled without verified panel documentation.
+
+See [test report and limitations](docs/UPDATE-2026.11.30.13.md) and [waveform notes](docs/waveform-notes.md).
 
 ## v2026.11.25.1 · Sync and photo processing
 
@@ -109,10 +123,16 @@ Native-size Latin glyphs, consistent temperature units, and persistent sequentia
 - The seven-day forecast uses separate high and low rows. Trip forecasts continue to use the arrival date. Wi-Fi setup QR codes resize on rotation.
 - Existing configuration, SD data, and the display frame protocol require no migration. See the [layout specification and previews](docs/layout-spec.md).
 
-### v2026.11.30.3
+## v2026.12.01.1 Information layout candidate
 
-Holding BOOT first tries the saved router and displays the current LAN HTTP address after DHCP. If the router is unavailable, the setup hotspot starts on 2.4 GHz channel 1. Serial logs include setup startup errors and station disconnect reasons.
+Unified weather metrics and forecast, conditional low-battery and stale-data slots, compact required attribution, and display settings. Existing data-plane code, flash partitions, SD formats and frame format are unchanged. New settings use an independent `screen_info_v1` NVS blob. Required attribution is always visible; optional expanded attribution defaults off. Source-only candidate: host checks passed; ESP-IDF build, Web UI runtime and device regression remain required. See `docs/screen-content-audit.md`, `docs/data-sources.md`, and `docs/layout-spec.md`.
 
-### v2026.11.30.4
 
-The management page is gzip-compressed, and large embedded assets are streamed in small chunks to avoid stalling after the HTTP headers.
+## v2026.12.02.1 color calibration
+Native six-ink charts, mixture ramps and pair matrix, camera sampling and JSON trace. Improved color-preserving photo defaults. Existing OTP and network settings preserved. See [release notes](docs/UPDATE-2026.12.02.1.md). Source candidate; hardware verification pending.
+
+## v2026.12.02.2 (candidate)
+Camera-estimated palette, 12 pair response curves, seven photo modes. Existing OTP remains unchanged; see [release report](docs/UPDATE-2026.12.02.2.md).
+
+## v2026.12.02.3
+Optional full initialization before OTP refresh, same-frame A/B diagnostics, phase tracing and camera-based relative color comparison. No custom RAM LUT and no photo quantizer changes. See [report](docs/UPDATE-2026.12.02.3.md).

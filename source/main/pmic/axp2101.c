@@ -412,6 +412,28 @@ uint16_t axp2101_charge_vbus_lim_ma(axp2101_chg_pwr_t pwr)
 }
 
 static int s_low_battery_percent = -1;
+/* bit 8 有效，bit 9 VBUS，bit 10 充电。单次原子读避免状态撕裂。 */
+static unsigned s_power_sample;
+int axp2101_power_snapshot(bool *usb, bool *charging)
+{
+    unsigned v=__atomic_load_n(&s_power_sample,__ATOMIC_ACQUIRE);
+    if(usb)*usb=!!(v&512);
+    if(charging)*charging=!!(v&1024);
+    return (v&256) ? (int)(v&255) : -1;
+}
+int axp2101_display_battery(unsigned threshold)
+{
+    static bool low;
+    bool usb=false, charging=false;
+    int soc=axp2101_power_snapshot(&usb,&charging);
+    if(soc<0 || usb || charging || !s_inited) {low=false;return -1;}
+    low=(unsigned)soc < threshold+(low?2U:0U);
+    if(!low)return -1;
+    /* 插入 USB 到下次轮询之间不得误报警。只在低电候选时确认。 */
+    uint8_t st=0;
+    if(axp_read(AXP_REG_STATUS1,&st)!=ESP_OK || (st&(1U<<5)) || !(st&(1U<<3))) {low=false;return -1;}
+    return soc;
+}
 static TaskHandle_t s_indicator_task;
 
 void axp2101_note_internet_connected(void)
@@ -430,6 +452,7 @@ static void update_indicators(uint8_t status1, uint8_t status2, uint8_t soc, boo
     const bool present = (status1 & (1U << 3)) != 0;
     const unsigned charge = status2 & 7U;
     const bool charging = usb && present && charge < 4;
+    __atomic_store_n(&s_power_sample,(present&&soc<=100 ? 256U|soc : 0U)|(usb?512U:0U)|(charging?1024U:0U),__ATOMIC_RELEASE);
     const bool network_light = !usb && network_flash;
     const unsigned output = charging || network_light ? 3 : 0;
     static int applied = -1;
@@ -484,6 +507,10 @@ static void soc_log_task(void *arg)
             } else {
                 ESP_LOGI(TAG, "soc unavailable bat=%u raw=%u", (unsigned)((st1 >> 3) & 1), (unsigned)pct);
             }
+        }
+        else {
+            __atomic_store_n(&s_power_sample,0,__ATOMIC_RELEASE);
+            __atomic_store_n(&s_low_battery_percent,-1,__ATOMIC_RELEASE);
         }
         network_flash = ulTaskNotifyTake(pdTRUE,
             pdMS_TO_TICKS(network_flash ? 2000 : AXP_SOC_LOG_MS)) > 0;
