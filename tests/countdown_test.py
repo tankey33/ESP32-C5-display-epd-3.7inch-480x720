@@ -121,7 +121,7 @@ int main(void){
     mounted=false;assert(page_countdown_rows(&now,rows,&pending)==6&&!pending);assert(page_sync_countdown(&now,&verified)==ESP_OK&&!verified);
     mounted=true; now=(struct tm){.tm_year=128,.tm_mon=0,.tm_mday=1,.tm_wday=6,.tm_hour=12};
     assert(page_countdown_rows(&now,rows,&pending)==1&&pending);
-    assert(page_countdown_set("{\"holidays\":true,\"weekend\":true,\"maxRows\":2,\"salary\":false,\"items\":[{\"name\":\"生日\",\"date\":\"1998-07-22\",\"mode\":1,\"lead\":30,\"pinned\":true},{\"name\":\"发薪日\",\"day\":1,\"mode\":2,\"lead\":7}]}" )==ESP_OK);
+    assert(page_countdown_set("{\"holidays\":true,\"weekend\":true,\"maxRows\":2,\"salary\":false,\"items\":[{\"name\":\"生日\",\"date\":\"2000-07-22\",\"mode\":1,\"lead\":30,\"pinned\":true},{\"name\":\"发薪日\",\"day\":1,\"mode\":2,\"lead\":7}]}" )==ESP_OK);
     assert(page_countdown_rows(&now,rows,&pending)==2&&rows[0].days==0&&rows[1].kind==1);
     puts("PASS countdown: dates, leap/month-end, expiry, sorted/limited rows, config validation, offline seeds, invalid network payload preserves cache, repeat sync does not rewrite SD, unpublished year");
 }
