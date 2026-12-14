@@ -49,29 +49,13 @@ HueLeaf Base 社区固件基于鱼鹰光电（OSPTEK）彩叶 HueLeaf Base 开�
 
 ### 设备端页面预览
 
-<table>
-  <tr>
-    <td align="center"><img src="docs/preview/layout/countdown.png" width="210" alt="倒计时看板"><br>倒计时看板</td>
-    <td align="center"><img src="docs/preview/layout/weather.png" width="210" alt="天气时钟"><br>天气时钟</td>
-    <td align="center"><img src="docs/preview/layout/calendar.png" width="210" alt="桌面日历"><br>桌面日历</td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/preview/layout/quote.png" width="210" alt="日历日签"><br>日历日签</td>
-    <td align="center"><img src="docs/preview/layout/todo.png" width="210" alt="待办事项"><br>待办事项</td>
-    <td align="center"><img src="docs/preview/layout/trip.png" width="210" alt="我的行程"><br>我的行程</td>
-  </tr>
-</table>
 
-以上为固件绘制函数生成的数字预览，不是实际面板拍摄照片。实屏反射色会受到照明、面板特性和刷新状态的影响。更多布局与边界情况见 [页面预览](docs/preview/layout/) 和 [布局规范](docs/layout-spec.md)。
+
+以上为固件绘制函数生成的数字预览，不是实际面板拍摄照片。实屏反射色会受到照明、面板特性和刷新状态的影响。更多布局与边界情况见 页面预览 和 [布局规范](docs/layout-spec.md)。
 
 ### 本地 Web 管理
 
-<table>
-  <tr>
-    <td align="center" valign="top"><img src="docs/preview/web/countdown-1280.png" width="500" alt="桌面端后台"><br>桌面端</td>
-    <td align="center" valign="top"><img src="docs/preview/web/countdown-375.png" width="225" alt="移动端后台"><br>移动端</td>
-  </tr>
-</table>
+
 
 后台使用随固件内置的 Vue 和本地静态资源，无需访问外部 CDN。倒计时管理页面支持移动端适配、跟随系统深浅色、分类折叠、实时屏幕预览、编辑与保存。以上浏览器截图使用实际页面资源及模拟设备接口生成。
 
@@ -290,13 +274,13 @@ v2026.12.14.3 对看板的显示、事项管理和提醒逻辑进行了整体重
 
 ### 算法对照
 
-[向日葵插画：完整对比](docs/preview/photos/sunflowers-comparison.png) · [薄荷绿插画：完整对比](docs/preview/photos/mint-comparison.png)
+向日葵插画：完整对比 · 薄荷绿插画：完整对比
 
-![向日葵插画数字量化对比](docs/preview/photos/sunflowers-comparison.png)
 
-![薄荷绿插画数字量化对比](docs/preview/photos/mint-comparison.png)
 
-这些对照图由真实量化代码生成。主机复算显示，在同一建议色板下，向日葵黄色区域黄墨覆盖率由旧均衡的 79.55% 提升至新保色的 96.60%；在同一旧实拍色板下，薄荷绿区域错误黄墨由 66.95% 降至 0%。更换色板本身也可能改善结果。上述指标仅是指定图片的像素索引统计，不能等同于实际屏幕色差或保证所有照片效果。[指标及筛选条件](docs/preview/photos/metrics.json)。
+
+
+这些对照图由真实量化代码生成。主机复算显示，在同一建议色板下，向日葵黄色区域黄墨覆盖率由旧均衡的 79.55% 提升至新保色的 96.60%；在同一旧实拍色板下，薄荷绿区域错误黄墨由 66.95% 降至 0%。更换色板本身也可能改善结果。上述指标仅是指定图片的像素索引统计，不能等同于实际屏幕色差或保证所有照片效果。指标及筛选条件。
 
 ### 调色板标定
 
@@ -319,13 +303,7 @@ v2026.12.14.3 对看板的显示、事项管理和提醒逻辑进行了整体重
 4. 依次显示 B 混色阶梯、C 六色混色矩阵，拍照并导出校色追踪 JSON。
 5. 将原图、实屏照片、实际点阵预览和传图追踪 JSON 一起用于后续分析。
 
-<table>
-  <tr>
-    <td align="center"><img src="docs/preview/calibration/card0.png" width="180" alt="六色基准卡"><br>A · 六色基准</td>
-    <td align="center"><img src="docs/preview/calibration/card1.png" width="180" alt="混色阶梯卡"><br>B · 混色阶梯</td>
-    <td align="center"><img src="docs/preview/calibration/card2.png" width="180" alt="混色矩阵"><br>C · 混色矩阵</td>
-  </tr>
-</table>
+
 
 测试卡直接输出原生墨色码，不经过照片量化。B/C 卡使用规则空间混色，点阵是测试图的一部分，单凭网格不能证明波形异常。混色曲线来自相机取样估计，不是专业仪器绝对反射率标定；匹配相应实拍色板时使用。
 
