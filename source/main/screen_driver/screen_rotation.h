@@ -14,7 +14,7 @@ typedef enum {
 
 typedef enum {
     SCREEN_MODE_TEXT, SCREEN_MODE_PHOTO, SCREEN_MODE_CALENDAR, SCREEN_MODE_WEATHER,
-    SCREEN_MODE_QUOTE, SCREEN_MODE_TODO, SCREEN_MODE_TRIP, SCREEN_MODE_HISTORY, SCREEN_MODE_COUNT,
+    SCREEN_MODE_QUOTE, SCREEN_MODE_TODO, SCREEN_MODE_TRIP, SCREEN_MODE_HISTORY, SCREEN_MODE_COUNTDOWN, SCREEN_MODE_COUNT,
 } screen_mode_t;
 
 /* Lock order: rotation -> display -> board SPI. Never take rotation from a
@@ -44,9 +44,9 @@ void screen_rotation_note_external(void);
 void screen_rotation_note_blank(void);
 bool screen_rotation_hidden(void);
 esp_err_t screen_rotation_toggle_blank(void);
-screen_mode_t screen_rotation_next_mode(uint8_t enabled);
+screen_mode_t screen_rotation_next_mode(uint16_t enabled);
 screen_mode_t screen_rotation_current_mode(void);
-uint8_t screen_rotation_available_modes(void);
+uint16_t screen_rotation_available_modes(void);
 unsigned screen_rotation_render_orientation(void);
 esp_err_t screen_rotation_redraw_current(void);
 esp_err_t screen_rotation_show_mode(screen_mode_t mode);

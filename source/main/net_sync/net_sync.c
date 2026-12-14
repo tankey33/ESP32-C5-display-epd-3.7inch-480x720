@@ -20,7 +20,7 @@ static TaskHandle_t s_task;
 static SemaphoreHandle_t s_radio;
 static bool s_busy, s_management;
 static int64_t s_deadline;
-static uint32_t s_last_weather, s_last_history, s_last_trips, s_last_clock;
+static uint32_t s_last_weather, s_last_history, s_last_trips, s_last_clock, s_last_holidays;
 static int s_error;
 #define DAILY_OFF (1u << 31)
 #define AUTO_CLOSE (1u << 15)
@@ -43,6 +43,7 @@ esp_err_t net_sync_start(void)
         (void)nvs_get_u32(settings, "history_ok", &s_last_history);
         (void)nvs_get_u32(settings, "trips_ok", &s_last_trips);
         (void)nvs_get_u32(settings, "clock_ok", &s_last_clock);
+        (void)nvs_get_u32(settings, "holidays_ok", &s_last_holidays);
         nvs_close(settings);
     }
     s_radio = xSemaphoreCreateMutex();
@@ -132,12 +133,13 @@ int net_sync_status(char *out, size_t size)
     portEXIT_CRITICAL(&s_records_lock);
     const uint32_t window = __atomic_load_n(&s_window, __ATOMIC_ACQUIRE);
     int used = snprintf(out, size,
-        "{\"busy\":%s,\"clock\":%lu,\"weather\":%lu,\"history\":%lu,\"trips\":%lu,\"error\":%d,\"retry\":%lu,\"start\":%lu,\"end\":%lu,\"daily\":%s,\"auto_close\":%s,\"tasks\":%lu,\"radio_seconds\":%lu,\"logs\":[",
+        "{\"busy\":%s,\"clock\":%lu,\"weather\":%lu,\"history\":%lu,\"trips\":%lu,\"holidays\":%lu,\"error\":%d,\"retry\":%lu,\"start\":%lu,\"end\":%lu,\"daily\":%s,\"auto_close\":%s,\"tasks\":%lu,\"radio_seconds\":%lu,\"logs\":[",
         net_sync_busy() ? "true" : "false",
         (unsigned long)__atomic_load_n(&s_last_clock, __ATOMIC_RELAXED),
         (unsigned long)__atomic_load_n(&s_last_weather, __ATOMIC_RELAXED),
         (unsigned long)__atomic_load_n(&s_last_history, __ATOMIC_RELAXED),
         (unsigned long)__atomic_load_n(&s_last_trips, __ATOMIC_RELAXED),
+        (unsigned long)__atomic_load_n(&s_last_holidays, __ATOMIC_RELAXED),
         __atomic_load_n(&s_error, __ATOMIC_RELAXED),
         (unsigned long)__atomic_load_n(&s_retry_epoch, __ATOMIC_RELAXED),
         (unsigned long)((window >> 16) & 2047u), (unsigned long)(window & 2047u),
@@ -176,6 +178,15 @@ typedef struct {
 static esp_err_t run_job(uint32_t bit, const struct tm *date, bool manual)
 {
     if (!wifi_mgr_is_sta_up() || net_sync_expired()) return ESP_ERR_TIMEOUT;
+    if (bit == NET_SYNC_HOLIDAYS) {
+        const uint32_t last=__atomic_load_n(&s_last_holidays,__ATOMIC_RELAXED);
+        const time_t now=time(NULL);
+        if(!manual && last && now>=(time_t)last && now-(time_t)last<20*3600)return ESP_OK;
+        bool verified=false;
+        const esp_err_t err=page_sync_countdown(date,&verified);
+        if(err==ESP_OK&&verified)note_success("holidays_ok",&s_last_holidays);
+        return err;
+    }
     if (bit == NET_SYNC_HISTORY) {
         const esp_err_t err = page_sync_history(*date);
         if (err == ESP_OK) note_success("history_ok", &s_last_history);
@@ -213,7 +224,7 @@ static void run(void *arg)
     (void)arg;
     sync_task_state_t jobs[] = {
         {.bit = NET_SYNC_TRIP_OPEN}, {.bit = NET_SYNC_WEATHER},
-        {.bit = NET_SYNC_TRIPS}, {.bit = NET_SYNC_HISTORY},
+        {.bit = NET_SYNC_TRIPS}, {.bit = NET_SYNC_HOLIDAYS}, {.bit = NET_SYNC_HISTORY},
     };
     uint32_t pending = 0;
     int last_day = -1, window_day = -1;

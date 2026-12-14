@@ -164,7 +164,7 @@ static esp_err_t write_setting(const char *key, const void *data, size_t size)
     return err;
 }
 
-static uint8_t s_mono_mask;
+static uint16_t s_mono_mask;
 /* 32 位原子快照：小时[0:7]、电量[8:15]、天数[16:19]、标志[20:22]。 */
 #define INFO_DEFAULT (6U | (15U << 8) | (6U << 16))
 static uint32_t s_info = INFO_DEFAULT;
@@ -188,7 +188,7 @@ esp_err_t dashboard_info_set(dashboard_info_config_t c)
     return err;
 }
 
-uint8_t dashboard_mono_mask(void)
+uint16_t dashboard_mono_mask(void)
 {
     return __atomic_load_n(&s_mono_mask, __ATOMIC_ACQUIRE);
 }
@@ -199,18 +199,22 @@ void dashboard_display_style_restore(void)
     size_t info_size=sizeof(info);
     if(read_setting("screen_info_v1",&info,&info_size)==ESP_OK && info_size==sizeof(info) && !(info>>23) && info_valid(info_decode(info)))
         __atomic_store_n(&s_info,info,__ATOMIC_RELEASE);
-    uint8_t mask = 0;
+    uint16_t mask = 0;
     size_t size = sizeof(mask);
-    if (read_setting("mono_pages", &mask, &size) == ESP_OK &&
-            size == sizeof(mask) && (mask & ~((1U << SCREEN_MODE_COUNT) - 1)) == 0) {
+    if (read_setting("mono_pages_v2", &mask, &size) == ESP_OK && size == sizeof(mask) &&
+        !(mask & ~((1U << SCREEN_MODE_COUNT) - 1))) {
         __atomic_store_n(&s_mono_mask, mask, __ATOMIC_RELEASE);
+    } else {
+        uint8_t old = 0; size = sizeof(old);
+        if (read_setting("mono_pages", &old, &size) == ESP_OK && size == sizeof(old))
+            __atomic_store_n(&s_mono_mask, (uint16_t)old, __ATOMIC_RELEASE);
     }
 }
 
-esp_err_t dashboard_mono_set(uint8_t mask)
+esp_err_t dashboard_mono_set(uint16_t mask)
 {
     if (mask & ~((1U << SCREEN_MODE_COUNT) - 1)) return ESP_ERR_INVALID_ARG;
-    const esp_err_t err = write_setting("mono_pages", &mask, sizeof(mask));
+    const esp_err_t err = write_setting("mono_pages_v2", &mask, sizeof(mask));
     if (err == ESP_OK) __atomic_store_n(&s_mono_mask, mask, __ATOMIC_RELEASE);
     return err;
 }
@@ -302,8 +306,14 @@ esp_err_t dashboard_todo_render_data(uint8_t *bitmap, unsigned *count, unsigned 
 void dashboard_schedule_get(dashboard_schedule_t *schedule)
 {
     size_t size = sizeof(*schedule);
-    if (read_setting("carousel_v2", schedule, &size) == ESP_OK &&
+    if (read_setting("carousel_v3", schedule, &size) == ESP_OK &&
         size == sizeof(*schedule) && schedule_valid(schedule)) return;
+    struct { uint8_t enabled; bool running; int16_t every; } old;
+    size = sizeof(old);
+    if (read_setting("carousel_v2", &old, &size) == ESP_OK && size == sizeof(old)) {
+        *schedule = (dashboard_schedule_t){.enabled=old.enabled,.running=old.running,.every=old.every};
+        if (schedule_valid(schedule)) return;
+    }
     *schedule = (dashboard_schedule_t){.enabled = (1U << SCREEN_MODE_TRIP) - 1,
         .running = false, .every = 5};
 }
@@ -311,7 +321,7 @@ void dashboard_schedule_get(dashboard_schedule_t *schedule)
 esp_err_t dashboard_schedule_set(const dashboard_schedule_t *schedule)
 {
     if (!schedule_valid(schedule)) return ESP_ERR_INVALID_ARG;
-    return write_setting("carousel_v2", schedule, sizeof(*schedule));
+    return write_setting("carousel_v3", schedule, sizeof(*schedule));
 }
 
 esp_err_t dashboard_location_get(char *body, size_t size)

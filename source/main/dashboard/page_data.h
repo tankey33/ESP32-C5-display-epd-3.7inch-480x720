@@ -5,6 +5,16 @@
 
 #define TRIPS_BYTES 6144
 #define LUNAR_BYTES (64 * 1024)
+#define COUNTDOWN_BYTES 4096
+#define COUNTDOWN_MAX_ROWS 6
+#define COUNTDOWN_MAX_CUSTOM 12
+typedef struct { char name[49], date[11]; int days, progress; unsigned kind, priority; } page_countdown_t;
+/* 0 weekend, 1 birthday, 2 holiday, 3 salary, 4 custom. */
+esp_err_t page_countdown_calendar(const struct tm *now,char *body,size_t size);
+esp_err_t page_countdown_get(char *body,size_t size);
+esp_err_t page_countdown_set(const char *body);
+unsigned page_countdown_rows(const struct tm *now,page_countdown_t rows[COUNTDOWN_MAX_ROWS],bool *holiday_pending);
+esp_err_t page_sync_countdown(const struct tm *now, bool *verified);
 
 typedef struct {
     char kind[8], date[11], arrival_date[11], depart[6], arrive[6], number[16];

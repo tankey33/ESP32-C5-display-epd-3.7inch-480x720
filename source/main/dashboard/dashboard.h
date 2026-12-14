@@ -12,7 +12,7 @@
 #define WEATHER_NAME_BYTES (WEATHER_NAME_WIDTH * WEATHER_NAME_HEIGHT / 8)
 
 typedef struct {
-    uint8_t enabled;
+    uint16_t enabled;
     bool running;
     int16_t every;
 } dashboard_schedule_t;
@@ -29,14 +29,15 @@ esp_err_t dashboard_info_set(dashboard_info_config_t config);
 uint32_t dashboard_weather_fetched_at(void);
 const char *dashboard_weather_provider(void);
 bool dashboard_weather_stale(const struct tm *now, unsigned hours);
-uint8_t dashboard_mono_mask(void);
-esp_err_t dashboard_mono_set(uint8_t mask);
+uint16_t dashboard_mono_mask(void);
+esp_err_t dashboard_mono_set(uint16_t mask);
 esp_err_t dashboard_schedule_set(const dashboard_schedule_t *schedule);
 esp_err_t dashboard_location_get(char *body, size_t size);
 esp_err_t dashboard_location_set(const char *body);
 void dashboard_clock_start(void);
 bool dashboard_local_time(struct tm *now);
 bool dashboard_quote_due(void);
+bool dashboard_countdown_due(void);
 void dashboard_quote_init(void);
 esp_err_t dashboard_quote_settings(int action, unsigned *mode, unsigned *used, unsigned *total, char *today, size_t capacity, bool *truncated);
 #define QUOTE_IMPORT_BYTES 8192

@@ -321,6 +321,24 @@ static esp_err_t page_write_result(httpd_req_t *req, esp_err_t err)
     return send_json(req, "{\"ok\":false,\"message\":\"SD 卡不可写，请检查 SD 卡。\"}");
 }
 
+static esp_err_t countdown_handler(httpd_req_t *req)
+{
+    char *body=malloc(COUNTDOWN_BYTES);
+    if(!body)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"no memory");
+    esp_err_t result;
+    if(req->method==HTTP_POST){
+        esp_err_t err=read_json_body(req,body,COUNTDOWN_BYTES)==ESP_OK?page_countdown_set(body):ESP_ERR_INVALID_ARG;
+        if(err==ESP_OK)app_display_countdown_data_changed();
+        result=page_write_result(req,err);
+    }else{
+        char query[32];struct tm now;
+        bool calendar=httpd_req_get_url_query_str(req,query,sizeof(query))==ESP_OK&&strcmp(query,"calendar=1")==0;
+        esp_err_t err=calendar?(dashboard_local_time(&now)?page_countdown_calendar(&now,body,COUNTDOWN_BYTES):ESP_ERR_INVALID_STATE):page_countdown_get(body,COUNTDOWN_BYTES);
+        result=err==ESP_OK?send_json(req,body):page_write_result(req,err);
+    }
+    free(body);return result;
+}
+
 static esp_err_t trips_handler(httpd_req_t *req)
 {
     char *body = malloc(TRIPS_BYTES);
@@ -657,6 +675,7 @@ static esp_err_t refresh_mode_post(httpd_req_t *req)
     else if (strcmp(body, "todo") == 0) mode = SCREEN_MODE_TODO;
     else if (strcmp(body, "trip") == 0) mode = SCREEN_MODE_TRIP;
     else if (strcmp(body, "history") == 0) mode = SCREEN_MODE_HISTORY;
+    else if (strcmp(body, "countdown") == 0) mode = SCREEN_MODE_COUNTDOWN;
     else if (strcmp(body, "weather-update") == 0) mode = SCREEN_MODE_WEATHER;
     else return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "unknown display mode");
     if (!(screen_rotation_available_modes() & (1U << mode))) {
@@ -863,7 +882,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     struct tm local;
     char clock[24] = "";
     if (dashboard_local_time(&local)) strftime(clock, sizeof(clock), "%Y-%m-%d %H:%M:%S", &local);
-    static const char *const screens[] = {"text", "photo", "calendar", "weather", "quote", "todo", "trip", "history", "network"};
+    static const char *const screens[] = {"text", "photo", "calendar", "weather", "quote", "todo", "trip", "history", "countdown", "network"};
     const screen_mode_t current = screen_rotation_current_mode();
     int tail = snprintf(json + used, sizeof(json) - used,
         ",\"job\":\"%s\",\"job_id\":%u,\"rotation\":%u,\"rotation_epoch\":%u,\"rotation_busy\":%s,\"active_screen\":\"%s\",\"clock\":\"%s\",\"weather_data\":\"%s\",\"weather_source\":\"%s\",\"available_screens\":%u,\"sd_free_mib\":%d,\"refresh_count\":%lu}",
@@ -1397,7 +1416,8 @@ static esp_err_t frame_post_handler(httpd_req_t *req)
 static esp_err_t panel_get_handler(httpd_req_t *req)
 {
     return send_json(req, "{\"ok\":true,\"controller\":\"EPD037A02\","
-        "\"image_formats\":[\"otp6-v1\"],\"colors\":6,\"full_refresh\":true}");
+        "\"image_formats\":[\"otp6-v1\"],\"colors\":6,\"full_refresh\":true,"
+        "\"native_multicolor\":false,\"multicolor_status\":\"panel_waveform_unverified\"}");
 }
 
 static esp_err_t clear_post_handler(httpd_req_t *req)
@@ -1525,6 +1545,8 @@ esp_err_t web_server_start(void)
         { .uri = "/api/display/info-status", .method = HTTP_GET, .handler = screen_info_status },
         { .uri = "/api/display/style", .method = HTTP_GET, .handler = display_style },
         { .uri = "/api/display/style", .method = HTTP_POST, .handler = display_style },
+        { .uri = "/api/countdown", .method = HTTP_GET, .handler = countdown_handler },
+        { .uri = "/api/countdown", .method = HTTP_POST, .handler = countdown_handler },
         { .uri = "/api/trips", .method = HTTP_GET, .handler = trips_handler },
         { .uri = "/api/trips", .method = HTTP_POST, .handler = trips_handler },
         { .uri = "/api/trips/select", .method = HTTP_POST, .handler = trip_select_post },

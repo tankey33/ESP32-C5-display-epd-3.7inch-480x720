@@ -396,18 +396,44 @@
       if(a===b){recipes.push({a,b,t:0,lab:pure[a]});continue;}
       for(let k=1;k<32;k++){
         const t=k/32,f=effectiveMix(a,b,t,measured),rgb=inks[a].lin.map((v,c)=>((1-f)*v**(1/n)+f*inks[b].lin[c]**(1/n))**n);
-        recipes.push({a,b,t,lab:toLab(...rgb)});
+        recipes.push({a,b,t,lab:toLab(...rgb),linearLab:toLab(...inks[a].lin.map((v,c)=>(1-t)*v+t*inks[b].lin[c]))});
       }
     }
-    // 在源图色相约束下寻找可表现的两色组合。索引只作初筛，逐像素再细化。
+    // 粉紫、肤色、青色和暗部的有限三墨色配方；三色响应由实拍双墨曲线推算，尚非实测。
+    if(!mode.old)for(const [a,b,c] of [[1,3,4],[1,2,3],[1,4,5],[1,2,5],[0,3,4],[0,4,5],[0,2,3],[0,2,5]]){
+      for(let i=1;i<8;i++)for(let j=1;j<8-i;j++){
+        const w=[i/8,j/8,(8-i-j)/8],ix=[a,b,c],rgb=[0,0,0];
+        for(const [u,v] of [[0,1],[0,2],[1,2]]){
+          const sum=w[u]+w[v],f=effectiveMix(ix[u],ix[v],w[v]/sum,measured);
+          for(let z=0;z<3;z++)rgb[z]+=sum*.5*((1-f)*inks[ix[u]].lin[z]**(1/n)+f*inks[ix[v]].lin[z]**(1/n))**n;
+        }
+        recipes.push({a,b,c,t:w[1],weights:w,lab:toLab(...rgb),linearLab:toLab(...rgb.map((_,z)=>w.reduce((acc,t,k)=>acc+t*inks[ix[k]].lin[z],0)))});
+      }
+    }
+    // 缓存配方属性，避免建表中重复计算。
     const size=32,table=new Uint16Array(size**3),second=new Uint16Array(size**3);
+    for(const r of recipes){
+      const fraction=k=>r.weights?r.weights[[r.a,r.b,r.c].indexOf(k)]||0:(r.a===k?1-r.t:r.b===k?r.t:0);
+      r.white=fraction(1);r.black=fraction(0);r.yellow=fraction(2);r.red=fraction(3);r.blue=fraction(4);r.green=fraction(5);r.chroma=Math.hypot(r.lab[1],r.lab[2]);if(r.linearLab){r.pastelLab=r.lab.map((v,i)=>v*.45+r.linearLab[i]*.55);r.pastelChroma=Math.hypot(r.pastelLab[1],r.pastelLab[2]);}
+    }
     const distance=(l,A,B,r)=>{
-      const C=Math.hypot(A,B),q=r.lab, Q=Math.hypot(q[1],q[2]);
-      const chroma=clamp((C-.035)/.12,0,1),white=(r.a===1?1-r.t:r.b===1?r.t:0),black=(r.a===0?1-r.t:r.b===0?r.t:0);
+      const C=Math.hypot(A,B),purple=!mode.old&&A>.025&&B<-.015;
+      // 三墨色的空间响应未经仪器标定；对粉紫色采用更保守的线性/双墨模型折衷。
+      const q=purple&&r.linearLab?r.pastelLab:r.lab,Q=purple&&r.linearLab?r.pastelChroma:r.chroma;
+      const chroma=clamp((C-.035)/.12,0,1),white=r.white,black=r.black;
       let d=mode.wL*(l-q[0])**2+mode.wC*((A-q[1])**2+(B-q[2])**2);
       // 仅惩罚饱和色的非必要白点，深彩色仍允许适量黑点。
-      d+=mode.protect*chroma*(white*.035+black*.009*clamp((l-.25)/.35,0,1));
+      const warm=B>.045&&A>-.09,green=A<-.045&&B>-.045;
+      // 保留浅粉/淡紫的白墨成分；只对强暖色、绿色增加抑白，避免人物肤色被压成红棕。
+      d+=mode.protect*chroma*(white*(mode.old?.035:(purple?.009:.035))+black*.009*clamp((l-.25)/.35,0,1));
+      if(!mode.old&&r.weights)d+=purple?.0002:.002; // 同等色差优先更少墨色，降低颗粒。
       if(C>.045&&Q>.02)d+=mode.protect*chroma*.025*(1-clamp((A*q[1]+B*q[2])/(C*Q),-1,1));
+      if(mode.daily){
+        // Mint/pastel green: penalize yellow-only and favor true green/white/blue.
+        if(A<-.018&&B>-.055&&B<.08&&l>.48)d+=.045*r.yellow*Math.min(1,-A/.06)+.018*r.red;
+        // Brown / orange: preserve yellow + red shading rather than one solid red ink.
+        if(A>.025&&B>.025&&l<.64)d+=.012*r.red*r.red+.004*r.white;
+      }
       return d;
     };
     // 按感知空间L,a,b建表，不把相机 RGB 当目标显示空间。
@@ -422,7 +448,7 @@
     const {width,height}=logicalSize(),size=width*height;if(rgba?.length!==size*4)throw new Error('裁剪图尺寸必须匹配屏幕');
     const colors=Array.isArray(o.colors)&&o.colors.length===6&&o.colors.every(c=>/^#[0-9a-f]{6}$/i.test(c))?o.colors:MEASURED_COLORS;
     const inks=buildPalette(colors),measured=colors.every((v,i)=>v.toLowerCase()===MEASURED_COLORS[i]);
-    const base=PHOTO_MODES[o.engine]||PHOTO_MODES.fine,mode={...base};
+    const base=PHOTO_MODES[o.engine==='standard-old'?'standard':o.engine]||PHOTO_MODES.fine,mode={...base,old:o.engine==='standard-old'};
     for(const k of ['tone','wL','wC','edge','sharpness','vivid','noise'])if(o[k]!=null&&o[k]!==''&&Number.isFinite(Number(o[k])))mode[k]=clamp(Number(o[k]),k==='wL'||k==='wC'?.1:0,k==='wL'||k==='wC'||k==='vivid'?2:k==='noise'?.25:1);
     const flat=o.engine==='text'||o.style==='flat'||(o.autoGraphic!==false&&isGraphic(rgba,width,height)),n=clamp(Number(o.dotGain??1),1,2);
     const cfg=o.adjust||{},exp=2**((cfg.exposure||0)/50),contrast=1+(cfg.contrast||0)/100,sat=1+(cfg.saturation||0)/100;
@@ -444,7 +470,12 @@
         const i=y*width+x,l=L[i],a=A[i],b=B[i],left=at(x-1,y),right=at(x+1,y),up=at(x,y-1),down=at(x,y+1),grad=Math.hypot(right-left,down-up);
         const target=flat?l:clamp(l+clamp((l-(left+right+up+down)*.25)*mode.sharpness,-.035,.035),0,1);
         const neutral=o.gray||Math.hypot(a,b)<.018;let chosen=0;
-        if(flat){let best=Infinity;for(let k=0;k<(neutral?2:6);k++){const q=pure[k],d=(target-q[0])**2+mode.wC*((a-q[1])**2+(b-q[2])**2);if(d<best){best=d;chosen=k;}}}
+        const j=i*4,r0=rgba[j],g0=rgba[j+1],b0=rgba[j+2],range=Math.max(r0,g0,b0)-Math.min(r0,g0,b0);
+        const unadjusted=!(cfg.exposure||cfg.brightness||cfg.contrast||cfg.highlights||cfg.shadows||cfg.saturation);
+        // 保护原始纯白文字、近黑边框，不对其引入彩色或黑白噪点；保留手动曝光控制。
+        if(!mode.old&&unadjusted&&range<=15&&Math.min(r0,g0,b0)>=238){chosen=1;}
+        else if(!mode.old&&unadjusted&&range<=14&&Math.max(r0,g0,b0)<=24&&rgba[j+3]===255){chosen=0;}
+        else if(flat){let best=Infinity;for(let k=0;k<(neutral?2:6);k++){const q=pure[k],d=(target-q[0])**2+mode.wC*((a-q[1])**2+(b-q[2])**2);if(d<best){best=d;chosen=k;}}}
         else if(neutral){ // 中性区域专用黑白响应，避免蓝紫/青色杂点。
           const f=clamp((target-black)/(white-black||1),0,1);const q=fromLab(black+(white-black)*f,0,0);const targetY=luma(...q),dY=inks[1].luminance-inks[0].luminance;let t=clamp((targetY-inks[0].luminance)/(dY||1),0,1),lo=0,hi=1;
           for(let k=0;k<10;k++){const m=(lo+hi)/2,f=effectiveMix(0,1,m,measured);
@@ -463,7 +494,17 @@
           t=(t<.5?0:1)+(t-(t<.5?0:1))*mix;
           const rank=threshold[(y&63)*64+(x&63)]+.5;
           const jitter=(threshold[((y+19)&63)*64+((x+37)&63)])*mode.noise*(1-edge);
-          chosen=rank<clamp(t+jitter,0,1)?recipe.b:recipe.a;
+          if(recipe.weights){
+            // 三色共享同一阈值，不使用独立随机判断；累计概率保证每种墨色覆盖率。
+            const w=recipe.weights.slice();let dominant=0;for(let k=1;k<3;k++)if(w[k]>w[dominant])dominant=k;
+            const m=mix*(1-edge*.16);for(let k=0;k<3;k++)w[k]=w[k]*m+(k===dominant?1-m:0);
+            chosen=rank<w[0]?recipe.a:rank<w[0]+w[1]?recipe.b:recipe.c;
+          }else{
+            if(!mode.old){ // 接近纯墨时取消少量随机扰动；减轻平坦色块上的孤立墨点。
+              if(t<.025)t=0;else if(t>.975)t=1;
+              chosen=rank<clamp(t+(t>0&&t<1?jitter*.45:0),0,1)?recipe.b:recipe.a;
+            }else chosen=rank<clamp(t+jitter,0,1)?recipe.b:recipe.a;
+          }
         }
         ids[i]=inks[chosen].id;preview.set(inks[chosen].rgb,i*4);preview[i*4+3]=255;
       }if((y&15)===15)yield .2+.8*(y+1)/height;
@@ -574,6 +615,94 @@
     return result;
   }
 
+  // Proposed six-ink reflectance estimates, user-supplied initial values. Not measured on this unit.
+  // BEGIN GENERATED DISPLAY THEME
+  const COUNTDOWN_THEME=Object.freeze({"inkIds":[0,1,2,3,5,6],"defaultPhotoColors":["#232328","#c8c8be","#d7b900","#a5231e","#1e3c96","#236441"],"categories":[{"id":0,"name":"周末","ink":6,"lead":5,"rank":3},{"id":1,"name":"生日 / 纪念日","ink":2,"lead":30,"rank":1},{"id":2,"name":"法定假期","ink":3,"lead":30,"rank":0},{"id":3,"name":"发薪日 / 账单日","ink":5,"lead":7,"rank":2},{"id":4,"name":"自定义倒数日","ink":0,"lead":14,"rank":4}],"geometry":{"header":96,"listTop":100,"listHeight":564,"baseRow":94,"left":28,"right":452,"nameX":46,"nameY":21,"valueY":23,"dateY":53,"barY":70,"barHeight":16,"categoryWidth":10,"categoryHeight":48,"footerY":692,"titleFont":36,"nameFont":32,"smallFont":22,"valueFont":48,"unitFont":24}});
+  const DEFAULT_PHOTO_COLORS=Object.freeze(COUNTDOWN_THEME.defaultPhotoColors);
+  // END GENERATED DISPLAY THEME
+  const DAILY_MODES=Object.freeze({standard:{gamma:.89,saturation:1.15,sharpness:.45,diffusion:.8,tone:.86,wL:1,wC:1.4,protect:.6,old:false},art:{gamma:.86,saturation:1.30,sharpness:.4,diffusion:.5,tone:.88,wL:.9,wC:1.75,protect:.8,old:false},text:{gamma:1,saturation:1,sharpness:0,diffusion:0,tone:.8,wL:1,wC:1.5,protect:0,old:false}});
+  function recommendMode(rgba,width,height){
+    const colors=new Set();let edge=0,flat=0,n=0,neutral=0;
+    for(let y=0;y<height;y+=3)for(let x=0;x<width;x+=3){const i=(y*width+x)*4,j=(y*width+Math.min(x+2,width-1))*4,k=(Math.min(y+2,height-1)*width+x)*4;
+      const r=rgba[i],g=rgba[i+1],b=rgba[i+2];colors.add((r>>4)*256+(g>>4)*16+(b>>4));neutral+=Math.max(r,g,b)-Math.min(r,g,b)<20;
+      const d=Math.max(...[0,1,2].map(c=>Math.max(Math.abs(rgba[i+c]-rgba[j+c]),Math.abs(rgba[i+c]-rgba[k+c]))));edge+=d>55;flat+=d<12;n++;
+    }
+    return colors.size<35&&neutral/n>.65&&edge/n>.015?'text':flat/n>.46||colors.size<180?'art':'standard';
+  }
+  function* quantizeDaily(rgba,o){
+    const {width,height}=logicalSize(),size=width*height;if(rgba?.length!==size*4)throw new Error('裁剪图尺寸必须匹配屏幕');
+    const colors=Array.isArray(o.colors)&&o.colors.length===6&&o.colors.every(c=>/^#[0-9a-f]{6}$/i.test(c))?o.colors:DEFAULT_PHOTO_COLORS;
+    const inks=buildPalette(colors),measured=colors.every((v,i)=>v.toLowerCase()===MEASURED_COLORS[i]);
+    const mode={...DAILY_MODES[o.engine]},text=o.engine==='text'||o.style==='flat',gray=!!o.gray;
+    for(const k of ['tone','wL','wC','sharpness'])if(o[k]!=null&&o[k]!==''&&Number.isFinite(Number(o[k])))mode[k]=clamp(Number(o[k]),k==='wL'||k==='wC'?.1:0,k==='wL'||k==='wC'?2:1);
+    const cfg=o.adjust||{},manual=!!(cfg.exposure||cfg.brightness||cfg.contrast||cfg.highlights||cfg.shadows||cfg.saturation),exp=2**((cfg.exposure||0)/50),contrast=1+(cfg.contrast||0)/100;
+    const strength=text?0:mode.diffusion*clamp(Number(o.strength??100)/100,0,1),cap=clamp(Number(o.errorCap??.55),.05,1)*.15;
+    const rgb=new Float32Array(size*3),lum=new Float32Array(size),hist=new Uint32Array(256);
+    const L=new Float32Array(size),A=new Float32Array(size),B=new Float32Array(size);
+    const pure=inks.map(i=>toLab(...i.lin)),black=pure[0][0],white=pure[1][0];
+    for(let y=0;y<height;y++){
+      if(o.canceled?.())throw canceledError();for(let x=0;x<width;x++){
+        const i=y*width+x,j=i*4,a=rgba[j+3]/255,at=i*3;
+        for(let c=0;c<3;c++)rgb[at+c]=linear[rgba[j+c]]*a+1-a;
+        lum[i]=luma(rgb[at],rgb[at+1],rgb[at+2]);hist[Math.round(lum[i]*255)]++;
+      }if((y&63)===63)yield .08*(y+1)/height;
+    }
+    let lo=0,hi=255,acc=0;while(lo<255&&(acc+=hist[lo])<size*.005)lo++;acc=0;while(hi>0&&(acc+=hist[hi])<size*.005)hi--;
+    // Avoid blowing out already narrow/flat illustrations, and preserve white/black endpoints.
+    const levels=!text&&hi-lo>=64?.55:0,low=lo/255,high=hi/255;
+    const get=(x,y)=>clamp(y,0,height-1)*width+clamp(x,0,width-1);
+    for(let y=0;y<height;y++){
+      if(o.canceled?.())throw canceledError();for(let x=0;x<width;x++){
+        const i=y*width+x,k=i*3,base=lum[i],j=i*4;let r=rgb[k],g=rgb[k+1],b=rgb[k+2];
+        if(o.engine==='art'&&!text){let wr=0,wg=0,wb=0,sum=0;
+          for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const z=get(x+dx,y+dy)*3,dist=(r-rgb[z])**2+(g-rgb[z+1])**2+(b-rgb[z+2])**2,w=1/(1+dx*dx+dy*dy)/(1+dist*160);wr+=w*rgb[z];wg+=w*rgb[z+1];wb+=w*rgb[z+2];sum+=w;}
+          r=.35*r+.65*wr/sum;g=.35*g+.65*wg/sum;b=.35*b+.65*wb/sum;
+        }
+        const v=luma(r,g,b),avg=(lum[get(x-1,y)]+lum[get(x+1,y)]+lum[get(x,y-1)]+lum[get(x,y+1)])*.25;
+        const lev=v+levels*(clamp((v-low)/Math.max(.1,high-low),0,1)-v);
+        const m=clamp((lev**mode.gamma*exp-.25)*contrast+.25+(cfg.brightness||0)/220+(cfg.shadows||0)/100*.45*(1-v)**2+(cfg.highlights||0)/100*.45*v*v+clamp((base-avg)*mode.sharpness,-.045,.045),0,1);
+        const skin=rgba[j]>rgba[j+1]&&rgba[j+1]>rgba[j+2]&&rgba[j]>90&&rgba[j]-rgba[j+1]<95&&rgba[j+1]-rgba[j+2]<65;
+        const pastel=Math.max(r,g,b)-Math.min(r,g,b)<.33&&v>.35;
+        const sat=(1+(cfg.saturation||0)/100)*(skin&&o.engine==='standard'?1.04:pastel?1.04:mode.saturation);
+        const q=toLab(clamp(m+(r-v)*sat,0,1),clamp(m+(g-v)*sat,0,1),clamp(m+(b-v)*sat,0,1));
+        L[i]=q[0]+mode.tone*(black+(white-black)*q[0]-q[0]);A[i]=gray?0:q[1];B[i]=gray?0:q[2];
+      }if((y&31)===31)yield .08+.25*(y+1)/height;
+    }
+    const model=text||gray?null:recipesFor(inks,{...mode,daily:true},measured,1);
+    const ids=new Uint8Array(size),preview=new Uint8ClampedArray(size*4),rows=[new Float32Array((width+2)*3),new Float32Array((width+2)*3)];
+    for(let y=0;y<height;y++){
+      if(o.canceled?.())throw canceledError();const dir=y%2&&o.serpentine!==false?-1:1;
+      for(let step=0;step<width;step++){
+        const x=dir===1?step:width-1-step,i=y*width+x,j=i*4,e=(x+1)*3,l=L[i],a=A[i],b=B[i],C=Math.hypot(a,b),range=Math.max(rgba[j],rgba[j+1],rgba[j+2])-Math.min(rgba[j],rgba[j+1],rgba[j+2]);
+        const grad=Math.max(...[get(x-1,y),get(x+1,y),get(x,y-1),get(x,y+1)].map(k=>Math.hypot(l-L[k],a-A[k],b-B[k]))),flat=grad<.018;
+        let chosen=0,target=null,allowed=null,recipe;
+        if(!manual&&rgba[j+3]===255&&range<=15&&Math.min(rgba[j],rgba[j+1],rgba[j+2])>=238)chosen=1;
+        else if(!manual&&rgba[j+3]===255&&range<=14&&Math.max(rgba[j],rgba[j+1],rgba[j+2])<=24)chosen=0;
+        else if(o.engine==='art'&&grad>.07&&l<black+.12&&C<.08)chosen=0;
+        else if(text){let best=Infinity;for(let k=0;k<(gray||C<.018?2:6);k++){const q=pure[k],d=(l-q[0])**2+mode.wC*((a-q[1])**2+(b-q[2])**2);if(d<best){best=d;chosen=k;}}}
+        else if(gray||C<.018){allowed=[0,1];const f=clamp((l-black)/(white-black||1),0,1);target=pure[0].map((v,k)=>v+(pure[1][k]-v)*f);if(flat){chosen=threshold[(y&63)*64+(x&63)]+.5<f?1:0;target=null;}}
+        else {
+          const u=[clamp(Math.round(l*31),0,31),clamp(Math.round((a+.4)/.8*31),0,31),clamp(Math.round((b+.4)/.8*31),0,31)],idx=(u[0]*32+u[1])*32+u[2];let best=Infinity;
+          const candidates=[model.table[idx],model.second[idx]];for(const [axis,stride] of [[0,1024],[1,32],[2,1]])for(const sign of [-1,1])if(u[axis]+sign>=0&&u[axis]+sign<32)candidates.push(model.table[idx+sign*stride]);
+          for(const k of candidates)for(let z=Math.max(0,k-1);z<=Math.min(model.recipes.length-1,k+1);z++){const q=model.recipes[z],d=model.distance(l,a,b,q);if(d<best){best=d;recipe=q;}}
+          allowed=recipe.weights?[recipe.a,recipe.b,recipe.c]:recipe.a===recipe.b?[recipe.a]:[recipe.a,recipe.b];const weights=recipe.weights||[1-recipe.t,recipe.t];
+          // Map to the achievable nominal mixture before diffusing; fit perceptual recipe with measured curves, diffuse linear coverage only.
+          target=[0,0,0];for(let k=0;k<allowed.length;k++)for(let c=0;c<3;c++)target[c]+=weights[k]*inks[allowed[k]].lin[c];
+          if(allowed.length===1){chosen=allowed[0];target=null;}
+          else if(flat){const rank=threshold[(y&63)*64+(x&63)]+.5;let p=0;chosen=allowed[allowed.length-1];for(let k=0;k<allowed.length;k++){p+=weights[k];if(rank<p){chosen=allowed[k];break;}}target=null;}
+          else target=toLab(...target);
+        }
+        if(target){const q=target.map((v,k)=>v+clamp(rows[0][e+k],-cap,cap));let best=Infinity;
+          for(const k of allowed){const p=pure[k],d=(q[0]-p[0])**2+mode.wC*((q[1]-p[1])**2+(q[2]-p[2])**2);if(d<best){best=d;chosen=k;}}
+          const gain=strength*(flat?.25:1);for(const [dx,dy,w] of KERNELS.floyd){const nx=x+dx*dir;if(nx<0||nx>=width||y+dy>=height)continue;const ni=(y+dy)*width+nx;if(Math.hypot(l-L[ni],a-A[ni],b-B[ni])>.15)continue;const at=(nx+1)*3;for(let c=0;c<3;c++)rows[dy][at+c]=clamp(rows[dy][at+c]+clamp(q[c]-pure[chosen][c],-cap,cap)*gain*w/16,-cap,cap);}
+        }
+        ids[i]=inks[chosen].id;preview.set(inks[chosen].rgb,j);preview[j+3]=255;
+      }
+      rows.push(rows.shift());rows[1].fill(0);if((y&15)===15)yield .33+.67*(y+1)/height;
+    }
+    return {ids,preview,graphic:text};
+  }
+
   function* quantizeSteps(rgba, options={}) {
     if(options.engine==='clean') return yield* quantizeClean(rgba,options);
     if(!options.engine||options.engine==='legacy')
@@ -582,9 +711,9 @@
     if(options.sourceWidth&&options.sourceHeight&&(options.sourceWidth!==width||options.sourceHeight!==height)){
       const resize=lanczosSteps(rgba,options.sourceWidth,options.sourceHeight,width,height,options.canceled);
       let step=resize.next();while(!step.done){yield step.value*.25;step=resize.next();}rgba=step.value;
-      const run=(options.engine==='v2'?quantizeV2:quantizeMeasured)(rgba,options);step=run.next();while(!step.done){yield .25+step.value*.75;step=run.next();}return step.value;
+      const run=(options.engine==='v2'?quantizeV2:DAILY_MODES[options.engine]?quantizeDaily:quantizeMeasured)(rgba,options);step=run.next();while(!step.done){yield .25+step.value*.75;step=run.next();}return step.value;
     }
-    return yield* (options.engine==='v2'?quantizeV2:quantizeMeasured)(rgba,options);
+    return yield* (options.engine==='v2'?quantizeV2:DAILY_MODES[options.engine]?quantizeDaily:quantizeMeasured)(rgba,options);
   }
 
   function quantize(rgba, options) {
@@ -597,7 +726,7 @@
     if (typeof window !== 'undefined' && typeof Worker !== 'undefined') {
       try {
         return await new Promise((resolve, reject) => {
-          const worker = new Worker('/eink_worker.js?v=202612021');
+          const worker = new Worker('/eink_worker.js?v=202612143');
           const finish = (fn, value) => { worker.terminate(); fn(value); };
           worker.onerror = event => { event.preventDefault(); finish(reject, new Error('Worker 无法处理图片')); };
           worker.onmessage = ({data}) => {
@@ -747,6 +876,6 @@
     return completed;
   }
   return Object.freeze({ WIDTH, HEIGHT, FRAME_BYTES, FORMAT, COLORS,
-    setPanelRotation, quantize, quantizeAsync, quantizeSteps, toLab, fromLab, PANEL_COLORS, MEASURED_COLORS, PHOTO_MODES, effectiveMix, checksum, makeFrame,
+    setPanelRotation, quantize, quantizeAsync, quantizeSteps, toLab, fromLab, PANEL_COLORS, MEASURED_COLORS, COUNTDOWN_THEME, DEFAULT_PHOTO_COLORS, DAILY_MODES, recommendMode, PHOTO_MODES, effectiveMix, checksum, makeFrame,
     previewIds, composeRegion, verifyBaseline, sendFrame, waitForJob, clearScreen, resizeLinear, isGraphic, gamutCoverage:colors=>{const g=gamutFor(buildPalette(colors||PANEL_COLORS));return g.table.slice();} });
 });

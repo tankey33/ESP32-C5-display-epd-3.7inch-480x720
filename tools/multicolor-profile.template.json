@@ -1,0 +1,15 @@
+{
+  "schema": "hueleaf-multicolor-lab-v1",
+  "panel": "EPD037A02",
+  "controller": "JD7601",
+  "size": [480, 720],
+  "source": "",
+  "panel_revision": "",
+  "palette_measurement": "",
+  "license": "",
+  "initial_state": "",
+  "restore_sequence_reference": "",
+  "temperature_c": [],
+  "phases": [],
+  "colors": []
+}

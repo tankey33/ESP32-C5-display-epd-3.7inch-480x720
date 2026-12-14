@@ -6,7 +6,7 @@ build = root / 'source/build'
 version = re.search(r'set\(PROJECT_VER "([^"]+)"\)', (root/'source/CMakeLists.txt').read_text()).group(1)
 project = re.search(r'project\(([^)]+)\)', (root/'source/CMakeLists.txt').read_text()).group(1)
 # The actual project is 3.7einkDvb, not hueleaf.
-layout = dict(chip='esp32c5',flash_size='4MB',flash_mode='dio',flash_freq='80m',esp_idf='v5.5.4',source_base='v2026.12.02.2')
+layout = dict(chip='esp32c5',flash_size='4MB',flash_mode='dio',flash_freq='80m',esp_idf='v5.5.4',source_base='v2026.12.14.2')
 expected = {0x2000: ('bootloader/bootloader.bin', 'bootloader-0x2000.bin', 0x6000),
             0x8000: ('partition_table/partition-table.bin', 'partition-table-0x8000.bin', 0x1000),
             0x10000: (project+'.bin', 'hueleaf-app-0x10000.bin', 0x2f0000)}

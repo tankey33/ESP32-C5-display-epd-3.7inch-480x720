@@ -1,0 +1,14 @@
+const fs=require('fs'),assert=require('assert'),path=require('path');
+const s=fs.readFileSync(path.join(__dirname,'../source/main/web_server/www/app.js'),'utf8');
+const src=s.slice(s.indexOf('        const countdownMaxLead='),s.indexOf('        const cdISO='));
+const {normalizeCountdown,validCountdown,serializeCountdown,countdownModeChanged}=new Function('cdDefaultLead',src+'\nreturn {normalizeCountdown,validCountdown,serializeCountdown,countdownModeChanged};')(kind=>[5,30,30,7,14][kind]);
+const birthday=normalizeCountdown({name:'生日',mode:1,date:'1998-03-03',window:365});
+assert.equal(birthday.lead,30);assert(validCountdown(birthday));assert.equal(serializeCountdown(birthday).date,'1998-03-03');
+const salary=normalizeCountdown({name:'发薪日',mode:2,date:'2026-12-31',window:365});
+assert.equal(salary.lead,7);assert.equal(salary.day,31);assert(validCountdown(salary));
+assert.deepStrictEqual(serializeCountdown(salary),{name:'发薪日',mode:2,lead:7,window:7,category:3,enabled:true,pinned:false,always:false,day:31,date:'2025-01-31'});
+assert(validCountdown({name:'发薪日',mode:2,day:15,lead:0}));assert(!validCountdown({...salary,day:32}));assert(!validCountdown({...salary,lead:32}));
+assert(!validCountdown({...birthday,date:'1998-02-29'}));assert(validCountdown({...birthday,date:'2000-02-29'}));assert(!validCountdown({...birthday,mode:0}));
+assert.equal(normalizeCountdown({name:'一次',mode:0,date:'2027-01-01',window:45}).lead,45);
+assert.equal(serializeCountdown({...birthday,lead:0}).lead,0);
+console.log('PASS countdown web validation, legacy migration, annual anchor, monthly day-only, zero-day reminder');

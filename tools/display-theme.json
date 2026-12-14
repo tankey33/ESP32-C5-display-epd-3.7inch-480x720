@@ -1,0 +1,12 @@
+{
+  "inkIds": [0, 1, 2, 3, 5, 6],
+  "defaultPhotoColors": ["#232328", "#c8c8be", "#d7b900", "#a5231e", "#1e3c96", "#236441"],
+  "categories": [
+    {"id":0,"name":"周末","ink":6,"lead":5,"rank":3},
+    {"id":1,"name":"生日 / 纪念日","ink":2,"lead":30,"rank":1},
+    {"id":2,"name":"法定假期","ink":3,"lead":30,"rank":0},
+    {"id":3,"name":"发薪日 / 账单日","ink":5,"lead":7,"rank":2},
+    {"id":4,"name":"自定义倒数日","ink":0,"lead":14,"rank":4}
+  ],
+  "geometry": {"header":96,"listTop":100,"listHeight":564,"baseRow":94,"left":28,"right":452,"nameX":46,"nameY":21,"valueY":23,"dateY":53,"barY":70,"barHeight":16,"categoryWidth":10,"categoryHeight":48,"footerY":692,"titleFont":36,"nameFont":32,"smallFont":22,"valueFont":48,"unitFont":24}
+}

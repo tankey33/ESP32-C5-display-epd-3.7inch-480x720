@@ -71,10 +71,12 @@ static bool slot_text(int x,int y,const char *value,int style,uint8_t color,alig
 }
 static int s_low_percent=-1;
 static dashboard_info_config_t s_info_config;
-static int meta_right(void) {return s_low_percent>=0?374:PAGE_RIGHT;}
+static int meta_right(void) {return s_low_percent>=0&&s_low_percent<=100?374:PAGE_RIGHT;}
 static void battery_slot(void)
 {
     if(s_low_percent<0)return;
+    /* int 最坏需要 11 字符、百分号、NUL；同时过滤异常电量。 */
+    if(s_low_percent>100)return;
     char value[16];snprintf(value,sizeof(value),"%d%%",s_low_percent);
     rect(382,44,19,15,INK_ALERT);rect(385,47,13,9,INK_PAPER);rect(401,48,3,7,INK_ALERT);
     rect(387,49,3,5,INK_ALERT);

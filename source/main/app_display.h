@@ -11,6 +11,7 @@ void app_display_schedule_changed(void);
 bool app_display_refresh_weather(void);
 void app_display_trip_data_changed(void);
 void app_display_history_data_changed(void);
+void app_display_countdown_data_changed(void);
 void app_display_weather_data_changed(void);
 
 #endif

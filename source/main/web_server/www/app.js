@@ -129,21 +129,36 @@
           { id: 'standard', name: '标准', note: '标准扩散' },
           { id: 'best', name: '精细', note: '完整扩散 · 保留层次' },
         ];
-        const previewPixels=ref(false), noisePreviews=ref({}), noisePreviewBusy=ref(false), noiseCompareOpen=ref(false);
+        const previewPixels=ref(true), noisePreviews=ref({}), noisePreviewBusy=ref(false), noiseCompareOpen=ref(false);
         const sixDenoise = ref('balanced');
-        const inkColors = ref([...Pipeline.MEASURED_COLORS]);
+        const inkColors = ref([...Pipeline.DEFAULT_PHOTO_COLORS]);
         const useMeasuredPalette = () => { inkColors.value = [...Pipeline.MEASURED_COLORS]; paletteMessage.value = '已采用实拍暂定色板；确认预览后可保存到设备'; scheduleDither(); };
         const measuredPaletteActive = computed(() => inkColors.value.every((c,i)=>c.toLowerCase()===Pipeline.MEASURED_COLORS[i]));
         const inkAlgorithm = ref('floyd');
         const inkEngine = ref('standard');
         const advancedInk = ref({tone:null, vivid:null, wL:null, wC:null, noise:null, edge:null, dotGain:1, sharpness:null});
         const recipeMode = computed(() => !['legacy','clean','v2'].includes(inkEngine.value));
-        const changeInkEngine = () => { advancedInk.value={tone:null,vivid:null,wL:null,wC:null,noise:null,edge:null,dotGain:1,sharpness:null}; scheduleDither(); };
+        // 日常只有三个入口；对照算法仍可用，不改变已有帧或接口。
+        const recommendedMode=ref('standard');
+        const photoModes = Object.freeze([
+          {id:'standard',name:'均衡',note:'日常照片 · 人像 · 风景'},
+          {id:'art',name:'保色',note:'海报 · 插画 · 绘画'},
+          {id:'text',name:'文字线稿',note:'截图 · 图标 · 无混色抖动'},
+        ]);
+        const changeInkEngine = (id) => {
+          if(busy.value || !['standard','art','text','standard-old','legacy','clean','v2','fine','portrait','sharp','vivid'].includes(id))return;
+          inkEngine.value=id;
+          renderStyle.value=id==='text'?'flat':'illustration';
+          advancedInk.value={tone:null,vivid:null,wL:null,wC:null,noise:null,edge:null,dotGain:1,sharpness:null};
+          inkStrength.value=100; photoPreset.value='none';
+          if(imageEl.value)scheduleDither();
+        };
         const adjustments = () => ({exposure:exposure.value, brightness:brightness.value, contrast:contrast.value,
           highlights:highlights.value, shadows:shadows.value, saturation:saturation.value});
-        const restorePalette = () => { inkColors.value = [...Pipeline.PANEL_COLORS]; scheduleDither(); return savePalette(); };
+        const restorePalette = () => { inkColors.value = [...Pipeline.DEFAULT_PHOTO_COLORS]; scheduleDither(); return savePalette(); };
         const photoPreset = ref('none');
         const showOriginal = ref(false);
+        const photoCompare=ref(null);
         const inkStrength = ref(100);
         const inkCap = ref(.55);
         const inkSerpentine = ref(true);
@@ -154,8 +169,14 @@
           strength:inkStrength.value, errorCap:inkCap.value, serpentine:inkSerpentine.value, preset:photoPreset.value});
         const calibrationBusy = ref(false);
         const calibrationTrace = ref([]);
+        const photoTrace = ref(null);
+        const exportPhotoTrace = () => {
+          if(!photoTrace.value)return;
+          const url=URL.createObjectURL(new Blob([JSON.stringify(photoTrace.value,null,2)],{type:'application/json'}));
+          const a=document.createElement('a');a.href=url;a.download='HueLeaf-photo-trace-'+Date.now()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+        };
         const exportCalibration = () => {
-          const data={schema_version:1,firmware:'v2026.12.02.3',panel:'EPD037A02 480x720',waveform:'OTP; explicit-init experiment',
+          const data={schema_version:1,firmware:'v2026.12.14.3',panel:'EPD037A02 480x720',waveform:'OTP; explicit-init experiment',
             layout:'physical portrait 480x720, card0 2x3, card1 8x8, card2 6x6',ink_ids:[0,1,2,3,5,6],
             expected_fnv:{card0:'a7f58545',card1:'04b44635',card2:'c2a99245'},ramp_pairs:[[0,1],[0,2],[2,1],[3,1],[5,1],[6,1],[2,3],[5,6]],ramp_second_ink_counts:[0,2,5,7,9,11,14,16],palette:[...inkColors.value],
             photo_engine:inkEngine.value,mix_profile:measuredPaletteActive.value?'camera-2026.12.02':'linear-custom',photo_settings:inkOptions(),samples,white_reference_linear:whiteCard,measurements:calibrationTrace.value,created:new Date().toISOString()};
@@ -251,7 +272,7 @@
           ? new Date(value * 1000).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai'}) : '—';
         const formatMinute = value =>
           `${String(Math.floor(value / 60)).padStart(2, '0')}:${String(value % 60).padStart(2, '0')}`;
-        const syncLabel = mask => [[1,'天气'],[2,'历史'],[4,'行程'],[8,'抵达日天气'],[16,'手动'],[32,'校时']]
+        const syncLabel = mask => [[1,'天气'],[2,'历史'],[4,'行程'],[8,'抵达日天气'],[16,'手动'],[32,'校时'],[128,'假期']]
           .filter(([bit]) => mask & bit).map(([, label]) => label).join('、');
         const loadSync = async (readWindow = false) => {
           try {
@@ -491,7 +512,7 @@
           if (!el) return;
           usedColors.value = new Set(ids).size;
           el.getContext('2d').putImageData(new ImageData(preview, PANEL_W, PANEL_H), 0, 0);
-          if(appearanceCanvas.value){const ctx=appearanceCanvas.value.getContext('2d');ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';ctx.drawImage(el,0,0,240,360);}
+          if(appearanceCanvas.value){const ctx=appearanceCanvas.value.getContext('2d');ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';ctx.drawImage(el,0,0,appearanceCanvas.value.width,appearanceCanvas.value.height);}
         };
 
         // Generate all cards from the same crop/options; never replace transmitted IDs.
@@ -537,6 +558,7 @@
               paintPanelPreview(ids, Pipeline.previewIds(ids, inkColors.value));
               return ids;
             }
+            if(photoCompare.value){const original=grabCrop(true);if(original)photoCompare.value.getContext('2d').drawImage(original,0,0,PANEL_W,PANEL_H);}
             if (showOriginal.value) {
               const original = grabCrop(true);
               if (original) canvas.value.getContext('2d').drawImage(original,0,0);
@@ -656,6 +678,7 @@
           if (t === 'quote') { quoteSettings(); if (!quotesLoaded.value && !quoteBusy.value) loadQuotes(); }
           if (t === 'trip' && !tripsLoaded.value && !tripBusy.value) loadTrips();
           if (t === 'history' && !historyBusy.value) loadHistory();
+          if (t === 'countdown') { if(!countdownLoaded.value&&!countdownBusy.value)loadCountdown();else if(countdownLoaded.value)void refreshCdCalendar();if(!monoLoaded.value&&!monoBusy.value)void loadDisplayStyle(); }
           if (t === 'settings' && !scheduleBusy.value && !scheduleDirty.value) loadDisplaySchedule();
           if (t === 'settings' && !monoBusy.value) loadDisplayStyle();
           if (t === 'settings') screenInfoRequest(false);
@@ -738,10 +761,11 @@
             } else {
               renderText();
               const ctx = canvas.value.getContext('2d', { willReadFrequently: true });
-              const result = await Pipeline.quantizeAsync(ctx.getImageData(0, 0, PANEL_W, PANEL_H).data,
-                { quality, style: 'flat' });
-              ids = result.ids;
-              paintPanelPreview(ids, result.preview);
+              const rgba=ctx.getImageData(0,0,PANEL_W,PANEL_H).data;
+              const rgb=id=>cssOf(id).slice(1).match(/../g).map(v=>parseInt(v,16));
+              const a=rgb(fg.value),b=rgb(bg.value);ids=new Uint8Array(PANEL_W*PANEL_H);
+              for(let i=0;i<ids.length;i++){let da=0,db=0;for(let k=0;k<3;k++){da+=(rgba[i*4+k]-a[k])**2;db+=(rgba[i*4+k]-b[k])**2;}ids[i]=da<db?fg.value:bg.value;}
+              paintPanelPreview(ids,Pipeline.previewIds(ids,inkColors.value));
             }
             const frame = Pipeline.makeFrame(ids, quality);
             const baseline = lastPanelFrame.value;
@@ -760,8 +784,14 @@
               }
             }
             phase.value = 'refresh';
+            photoTrace.value={schema_version:1,firmware:'v2026.12.14.3',created:new Date().toISOString(),
+              mode:tab.value,engine:inkEngine.value,style:renderStyle.value,settings:inkOptions(),quality,gray:quant.value==='gray',
+              rotation:panelRotation.value,rotation_epoch:frame.rotationEpoch,dimensions:[PANEL_W,PANEL_H],
+              refresh_policy_requested:refreshPolicy.value,format:frame.format,bytes:frame.body.length,expected_fnv:frame.checksum,
+              counts:Array.from(frame.counts),receipt:null};
             const report = await Pipeline.sendFrame(frame, message => { status.value = message; },
               tab.value === 'text' ? 'text' : 'photo', false);
+            photoTrace.value={...photoTrace.value,receipt:report,completed_at:new Date().toISOString()};
             lastPanelFrame.value = Number.isInteger(report?.display_generation) && report.display_generation > 0
               ? {id:report.id, generation:report.display_generation, ids, mode:tab.value} : null;
             phase.value = 'done';
@@ -819,13 +849,14 @@
             imageSource = preserveOrientation && file.name.endsWith(".E6P.png") ? null : file;
             regionUpdate.value = false;
             status.value = '已载入，调整取景后即可发送';
-            imageRotation.value = !preserveOrientation && img.naturalWidth > img.naturalHeight ? 90 : 0;
+            imageRotation.value = !preserveOrientation && PANEL_W<PANEL_H && img.naturalWidth > img.naturalHeight ? 90 : 0;
             imageName.value = file.name;
             imgW.value = img.naturalWidth || img.width;
             imgH.value = img.naturalHeight || img.height;
             tab.value = 'image';
             resetCrop();
             resetAdjust();
+            if(!preserveOrientation){const sample=document.createElement('canvas');sample.width=96;sample.height=144;const ctx=sample.getContext('2d');ctx.drawImage(img,0,0,96,144);recommendedMode.value=Pipeline.recommendMode(ctx.getImageData(0,0,96,144).data,96,144);changeInkEngine(recommendedMode.value);}
             await nextTick();
             scheduleDither();
           } catch (e) {
@@ -1084,7 +1115,7 @@
               const file = new File([blob], id.replace(/\.E6P$/i, ''), {type:blob.type});
               await loadFile(file, true);
               if (revision === albumEditRevision && imageEl.value) {
-                if (imgW.value > imgH.value) rotateImage(90);
+                if (PANEL_W<PANEL_H && imgW.value > imgH.value) rotateImage(90);
                 albumStatus.value = '已打开原图，可直接传输或调整后发送';
                 return;
               }
@@ -1452,6 +1483,80 @@
           Object.assign(tripDraft.value, {city:place.name, latitude:place.latitude, longitude:place.longitude});
           tripPlaces.value = [];
         };
+        const cdDefaults={holidays:true,weekend:true,salary:true,maxRows:6,fixed:false,fixedLead:14,holidayLead:30,weekendLead:5,holidayAlways:false,weekendAlways:false};
+        const countdown=ref({...cdDefaults,items:[]});
+        const countdownLoaded=ref(false),countdownBusy=ref(false),countdownMessage=ref('');
+        const cdGeometry=Pipeline.COUNTDOWN_THEME.geometry,cdGroups=[1,3,2,0,4].map(id=>Pipeline.COUNTDOWN_THEME.categories[id]);
+        const cdTemplates=[['生日',1,1,30],['纪念日',1,1,30],['发薪日',3,2,7],['账单日',3,2,7],['考试',4,0,14],['证件到期',4,0,14],['自定义',4,0,14]];
+        const cdTemplate=ref(0),cdSearch=ref(''),cdEditing=ref(-1),cdCalendar=ref({today:'',holidays:[]});
+        const cdMono=()=>Boolean(monoPages.value&(1<<8));
+        const cdColor=id=>inkColors.value[Pipeline.COUNTDOWN_THEME.inkIds.indexOf(cdMono()&&id!==1?0:id)]||'#232328';
+        const cdGroupColor=kind=>cdColor(cdGroups.find(g=>g.id===kind)?.ink??0);
+        const cdDefaultLead=kind=>Pipeline.COUNTDOWN_THEME.categories[kind]?.lead??14;
+        const newCountdownDraft=()=>({name:'',date:'',day:15,mode:1,lead:30,category:1,enabled:true,pinned:false,always:false});
+        const countdownDraft=ref(newCountdownDraft());
+        const countdownMaxLead=mode=>mode===2?31:mode===1?366:3660;
+        const countdownModeChanged=item=>{item.lead=Math.min(countdownMaxLead(item.mode),cdDefaultLead(item.category??(item.mode===2?3:item.mode===1?1:4)));if(item.mode===2){const d=Number(String(item.date||'').slice(8,10));if(d>=1&&d<=31)item.day=d;}};
+        const normalizeCountdown=item=>({...item,category:item.category??(item.mode===1?1:item.mode===2?3:4),enabled:item.enabled!==false,pinned:!!item.pinned,always:!!item.always,day:item.day??(Number(String(item.date||'').slice(8,10))||15),lead:item.lead??(item.mode===1?30:item.mode===2?7:item.window??14)});
+        const validCountdown=item=>{
+          if(typeof item.name!=='string'||!item.name.trim()||new TextEncoder().encode(item.name.trim()).length>48||/[\r\n\t]/.test(item.name)||![0,1,2].includes(item.mode)||!Number.isInteger(item.lead)||item.lead<0||item.lead>countdownMaxLead(item.mode))return false;
+          if(item.mode===2)return Number.isInteger(item.day)&&item.day>=1&&item.day<=31;
+          const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(item.date||'');if(!m)return false;
+          const y=+m[1],month=+m[2],day=+m[3];return y>=(item.mode===1?1900:2025)&&y<=2099&&month>=1&&month<=12&&day>=1&&day<=new Date(Date.UTC(y,month,0)).getUTCDate();
+        };
+        const serializeCountdown=item=>({name:item.name.trim(),mode:item.mode,lead:item.lead,window:Math.max(1,item.lead),category:item.category??(item.mode===1?1:item.mode===2?3:4),enabled:item.enabled!==false,pinned:!!item.pinned,always:!!item.always,...(item.mode===2?{day:item.day,date:`2025-01-${String(item.day).padStart(2,'0')}`}:{date:item.date})});
+        const cdISO=d=>d.toISOString().slice(0,10),cdDate=s=>new Date(s+'T00:00:00Z');
+        const cdToday=()=>cdCalendar.value.today||new Date(Date.now()+8*3600000).toISOString().slice(0,10);
+        const cdWeek=s=>s&&!isNaN(cdDate(s))?'周'+'日一二三四五六'[cdDate(s).getUTCDay()]:'';
+        const cdNext=(item,today=cdToday())=>{
+          if(!validCountdown(item))return null;const t=cdDate(today);if(isNaN(t))return null;
+          const anchor=cdDate(item.date||'2025-01-01'),clamped=(y,m,d)=>new Date(Date.UTC(y,m,Math.min(d,new Date(Date.UTC(y,m+1,0)).getUTCDate())));
+          let target=anchor;
+          if(item.mode===1){target=clamped(t.getUTCFullYear(),anchor.getUTCMonth(),anchor.getUTCDate());if(target<t)target=clamped(t.getUTCFullYear()+1,anchor.getUTCMonth(),anchor.getUTCDate());}
+          if(item.mode===2){target=clamped(t.getUTCFullYear(),t.getUTCMonth(),item.day);if(target<t){const next=new Date(Date.UTC(t.getUTCFullYear(),t.getUTCMonth()+1,1));target=clamped(next.getUTCFullYear(),next.getUTCMonth(),item.day);}}
+          if(target<t||target.getUTCFullYear()>2099)return null;const days=Math.round((target-t)/86400000),lead=countdown.value.fixed?countdown.value.fixedLead:item.lead;
+          return {name:item.name,date:cdISO(target),days,kind:item.category,eligible:!(lead===0&&days>0&&!item.pinned&&!item.always),progress:days===0?100:lead>days?Math.floor(100*(lead-days)/lead):0,priority:days===0?0:item.pinned?1:days===1||days<=lead||item.always?2:4};
+        };
+        const cdRank=k=>Pipeline.COUNTDOWN_THEME.categories[k].rank,cdOrder=(a,b)=>a.days-b.days||cdRank(a.kind)-cdRank(b.kind);
+        const cdAutomatic=computed(()=>{const today=cdToday(),t=cdDate(today),out=[];if(isNaN(t))return out;
+          const add=(name,date,kind)=>{const days=Math.round((cdDate(date)-t)/86400000);if(days<0)return;const lead=countdown.value.fixed?countdown.value.fixedLead:kind===0?countdown.value.weekendLead:countdown.value.holidayLead,always=kind===0?countdown.value.weekendAlways:countdown.value.holidayAlways;out.push({name,date,kind,days,priority:days===0?0:days<=lead||days===1||always?2:3,progress:days===0?100:lead>days?Math.floor(100*(lead-days)/lead):0});};
+          if(countdown.value.weekend){const dt=new Date(t);dt.setUTCDate(t.getUTCDate()+(t.getUTCDay()===0?0:6-t.getUTCDay()));add('周末',cdISO(dt),0);}
+          if(countdown.value.holidays)for(const h of cdCalendar.value.holidays)add(h.name,h.date,2);return out.sort(cdOrder);
+        });
+        const cdCandidates=computed(()=>[...countdown.value.items.filter(i=>i.enabled&&(i.category!==3||countdown.value.salary)).map(i=>cdNext(i)).filter(r=>r?.eligible),...cdAutomatic.value]);
+        const cdRows=computed(()=>[...cdCandidates.value].sort((a,b)=>a.priority-b.priority||cdOrder(a,b)).slice(0,countdown.value.maxRows).sort(cdOrder));
+        const cdPitch=()=>Math.floor(cdGeometry.listHeight/Math.max(1,cdRows.value.length));
+        const cdRowY=i=>cdGeometry.listTop+i*cdPitch()+Math.floor((cdPitch()-cdGeometry.baseRow)/2);
+        const cdName=r=>{const max=r.days<=1?9:Math.floor((cdGeometry.right-cdGeometry.unitFont-24-String(r.days).length*29-cdGeometry.nameX)/cdGeometry.nameFont);return Array.from(r.name).length>max?Array.from(r.name).slice(0,Math.max(1,max-1)).join('')+'…':r.name;};
+        const cdUrgency=r=>cdColor(r.days===0?1:r.days<=3?3:r.days<=14?(r.kind===0?6:5):r.kind===0?6:r.kind===3?5:0);
+        const cdDays=r=>r.days===0?'今天':r.days===1?'明天':r.days+'天';
+        const cdApprox=r=>r.days>=60?'约'+Math.floor((r.days+15)/30)+'个月':r.days>=14?'约'+Math.floor((r.days+3)/7)+'周':'';
+        const cdSummary=i=>`${i.mode===2?'每月 '+i.day+'号':i.mode===1?'每年 '+String(i.date).slice(5):i.date||'未设日期'} · ${i.always?'始终显示':'提前 '+i.lead+' 天'}${i.pinned?' · 置顶':''}`;
+        const cdFiltered=k=>countdown.value.items.map((item,i)=>({item,i})).filter(({item})=>item.category===k&&item.name.toLowerCase().includes(cdSearch.value.toLowerCase()));
+        const cdMove=(i,d)=>{const a=countdown.value.items,k=a[i].category;let j=i+d;while(j>=0&&j<a.length&&a[j].category!==k)j+=d;if(j>=0&&j<a.length){[a[i],a[j]]=[a[j],a[i]];cdEditing.value=-1;}};
+        const cdCopy=i=>{if(countdown.value.items.length>=12)return;countdown.value.items.splice(i+1,0,{...countdown.value.items[i]});cdEditing.value=i+1;};
+        const cdDelete=i=>{countdown.value.items.splice(i,1);cdEditing.value=-1;};
+        const cdAddTemplate=()=>{if(countdown.value.items.length>=12)return;const [name,category,mode,lead]=cdTemplates[cdTemplate.value];countdown.value.items.push({...newCountdownDraft(),name,category,mode,lead,date:cdToday()});cdSearch.value='';cdEditing.value=countdown.value.items.length-1;};
+        const loadCountdown=async()=>{
+          countdownBusy.value=true;
+          try{const cfg=await fetchJson('/api/countdown',{cache:'no-store'},5000);countdown.value={...cdDefaults,...cfg,items:cfg.items.map(normalizeCountdown)};countdownLoaded.value=true;cdEditing.value=-1;countdownMessage.value='';try{cdCalendar.value=await fetchJson('/api/countdown?calendar=1',{cache:'no-store'},5000);}catch(e){countdownMessage.value='设备日期或假期预览未取得，暂按本地日期显示自定义项。';}}
+          catch(e){countdownLoaded.value=false;countdownMessage.value='读取失败：'+e.message;}
+          finally{countdownBusy.value=false;}
+        };
+        const addCountdown=cdAddTemplate;
+        const saveCountdown=async()=>{
+          if(countdownBusy.value||!countdownLoaded.value)return;
+          if(![['maxRows',1,6],['fixedLead',0,366],['holidayLead',0,366],['weekendLead',0,31]].every(([k,a,b])=>Number.isInteger(countdown.value[k])&&countdown.value[k]>=a&&countdown.value[k]<=b)){countdownMessage.value='显示规则数值超出范围。';return;}
+          if(!countdown.value.items.every(validCountdown)){countdownMessage.value='请检查标红事项的名称、日期和提醒窗口。';return;}
+          countdownBusy.value=true;
+          try{const cfg={...countdown.value,items:countdown.value.items.map(serializeCountdown)};await fetchJson('/api/countdown',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)},5000);countdownMessage.value='已保存；当前看板将自动刷新。';cdEditing.value=-1;}
+          catch(e){countdownMessage.value='保存失败：'+e.message;}
+          finally{countdownBusy.value=false;}
+        };
+        let cdLastCalendarCheck=0;
+        const refreshCdCalendar=async()=>{try{cdCalendar.value=await fetchJson('/api/countdown?calendar=1',{cache:'no-store'},5000);}catch(e){countdownMessage.value='未能读取设备日期或假期预览';}};
+        const cdSync=async()=>{await syncNow();await refreshCdCalendar();};
+        watch(()=>syncStatus.value.holidays,(value,old)=>{if(tab.value==='countdown'&&countdownLoaded.value&&value!==old)void refreshCdCalendar();});
         const historyItems = ref([]);
         const historyBusy = ref(false);
         const historyProviderId = ref('');
@@ -1668,7 +1773,7 @@
 
         const displayPages = ref([
           ['text', '文字'], ['photo', '照片'], ['calendar', '桌面日历'], ['weather', '天气时钟'],
-          ['quote', '日历日签'], ['todo', '待办事项'], ['trip', '我的行程'], ['history', '历史今天'],
+          ['quote', '日历日签'], ['todo', '待办事项'], ['trip', '我的行程'], ['history', '历史今天'], ['countdown','倒计时看板'],
         ].map(([id, name]) => ({ id, name, enabled: true })));
         const screenInfo=ref({cache_hours:6,low_battery:15,forecast_days:6,source:false,include_today:false,weather_text:false});
         const screenInfoBusy=ref(false), screenInfoLoaded=ref(false), screenInfoMessage=ref(''), screenInfoStatus=ref({});
@@ -1703,7 +1808,7 @@
             const style = await fetchJson('/api/display/style', { cache: 'no-store' }, 5000);
             monoPages.value = style.mono;
             monoLoaded.value = true;
-            try{refreshPolicy.value=(await fetchJson('/api/display/refresh-policy',{cache:'no-store'},5000)).policy;}catch(e){refreshPolicyMessage.value='刷新策略读取失败';}
+            try{const savedPolicy=(await fetchJson('/api/display/refresh-policy',{cache:'no-store'},5000)).policy;refreshPolicy.value=savedPolicy===2?0:savedPolicy;}catch(e){refreshPolicyMessage.value='刷新策略读取失败';}
           } catch (_) {
             monoLoaded.value = false;
             monoStatus.value = '无法读取页面显示设置，重新进入设置页可重试。';
@@ -1802,7 +1907,8 @@
  }
  }
             if (info.charge && !chargeBusy.value) applyChargeInfo(info);
-            if (tab.value === 'wifi') void loadSync();
+            if (tab.value === 'wifi'||tab.value === 'countdown') void loadSync();
+            if(tab.value==='countdown'&&countdownLoaded.value&&Date.now()-cdLastCalendarCheck>60000){cdLastCalendarCheck=Date.now();void refreshCdCalendar();}
           } catch (_) {
             deviceOnline.value = false;
           } finally {
@@ -1913,6 +2019,7 @@
           todoItems, todoZoom, todoPreview, todoLoaded, todoBusy, todoStatus, addTodo, loadTodo, saveTodo,
           trips, tripsLoaded, tripBusy, tripStatus, tripEditing, tripDraft, tripPlaces, newTrip, editTrip,
           loadTrips, saveTrip, removeTrip, selectTrip, findTripCity, chooseTripCity, resetTripCity, historyItems, historyBusy, historyStatus, loadHistory, historyProviderId, historyProviderKey, saveHistoryProvider,
+          countdown,countdownLoaded,countdownBusy,countdownMessage,countdownDraft,countdownMaxLead,countdownModeChanged,loadCountdown,addCountdown,saveCountdown,cdGroups,cdGeometry,cdPitch,cdRowY,cdName,cdTemplates,cdTemplate,cdSearch,cdEditing,cdColor,cdMono,cdGroupColor,cdToday,cdWeek,cdNext,cdAutomatic,cdRows,cdCandidates,cdUrgency,cdDays,cdApprox,cdSummary,cdFiltered,cdMove,cdCopy,cdDelete,cdAddTemplate,validCountdown,cdSync,
           shortcutMode, shortcutBusy, shortcutLoaded, shortcutStatus, saveShortcut,
           lunarYear, lunarBusy, lunarStatus, updateLunarYear,
           quoteDraft, quoteEntries, quotesLoaded, quoteBusy, quoteStatus, loadQuotes, addQuote,
@@ -1920,8 +2027,8 @@
           weatherOffline, weatherPolicyLoaded, weatherPolicyBusy, setWeatherOffline,
           panelWidth, panelHeight, panelRotation, tab, text, bg, fg, fontSize, busy, busyLabel, status, statusClass, colors,
           canvas, appearanceCanvas, fileInput, imageName, imageEl, imgW, imgH, quant, dragging,
-          inkColors, inkAlgorithm, inkStrength, inkCap, inkSerpentine, conversionProgress, photoPreset, showOriginal,
-          paletteMessage, savePalette, restorePalette, useMeasuredPalette, measuredPaletteActive, recipeMode, changeInkEngine, calibrationBusy, calibrationPatch, exportCalibration, calibrationPhoto, sampleTarget, openCalibrationPhoto, sampleCalibration, inkEngine, advancedInk, scheduleDither, syncStatus, statusDetails, syncMessage, syncActionBusy, syncStart, syncEnd, syncDaily, syncAutoClose,
+          inkColors, inkAlgorithm, inkStrength, inkCap, inkSerpentine, conversionProgress, photoPreset, showOriginal, photoCompare,
+          paletteMessage, savePalette, restorePalette, useMeasuredPalette, measuredPaletteActive, recipeMode, photoModes, recommendedMode, changeInkEngine, calibrationBusy, calibrationPatch, exportCalibration, photoTrace, exportPhotoTrace, calibrationPhoto, sampleTarget, openCalibrationPhoto, sampleCalibration, inkEngine, advancedInk, scheduleDither, syncStatus, statusDetails, syncMessage, syncActionBusy, syncStart, syncEnd, syncDaily, syncAutoClose,
           formatSyncTime, syncLabel, syncNow, saveSyncWindow,
           previewPixels, noisePreviews, noisePreviewBusy, ditherQuality, ditherModes, sixDenoise, sixDenoiseModes, setSixDenoise, onNoiseCompareToggle,
           deviceOnline, batteryLevel, lowBattery, internetConfirmed, renderStyle, renderStyles, previewBusy, usedColors, draggingFile,

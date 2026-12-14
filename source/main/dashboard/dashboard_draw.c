@@ -10,6 +10,7 @@
 #include "freertos/semphr.h"
 #include "screen_driver.h"
 #include "dashboard_layout.h"
+#include "countdown_theme.h"
 #include "tf_card.h"
 #include "wifi_mgr.h"
 
@@ -71,9 +72,22 @@ static unsigned next_code(const char **input)
 
 /* 所有文字使用原生尺寸字形；不对 16 像素旧点阵做整数放大。 */
 typedef enum { FONT_SMALL=1, FONT_BODY=2, FONT_TITLE=3, FONT_VALUE=4, FONT_YEAR=5, FONT_HERO=7, FONT_DATE=8 } font_style_t;
+/* Countdown scales native thresholded bitmaps only, avoiding new full-size font tables. */
+enum { CD_FONT_TITLE_STYLE=11, CD_FONT_NAME_STYLE, CD_FONT_SMALL_STYLE, CD_FONT_VALUE_STYLE, CD_FONT_UNIT_STYLE };
+static unsigned cd_font_target(int style){
+    switch(style){case CD_FONT_TITLE_STYLE:return CD_TITLE_FONT;case CD_FONT_NAME_STYLE:return CD_NAME_FONT;case CD_FONT_SMALL_STYLE:return CD_SMALL_FONT;case CD_FONT_VALUE_STYLE:return CD_VALUE_FONT;case CD_FONT_UNIT_STYLE:return CD_UNIT_FONT;default:return 0;}
+}
+static unsigned cd_font_source(int style){
+    return style==CD_FONT_VALUE_STYLE?56:style==CD_FONT_SMALL_STYLE||style==CD_FONT_UNIT_STYLE?20:28;
+}
 static int glyph_advance(unsigned code, int style)
 {
-    return hlf_advance(code, hlf_size_for_style(style));
+    const unsigned target=cd_font_target(style);
+    if(!target)return hlf_advance(code, hlf_size_for_style(style));
+    if(style==CD_FONT_VALUE_STYLE&&code>='0'&&code<='9')return 29;
+    const unsigned src=cd_font_source(style);hlf_glyph_t g;
+    if(hlf_lookup(code,src,&g))return ((int)g.advance*(int)target+(int)g.size/2)/(int)g.size;
+    return code<128?(int)target/2:(int)target;
 }
 static int text_width(const char *value)
 {
@@ -83,20 +97,28 @@ static int text_width(const char *value)
 }
 static void text(int x,int y,const char *value,int style,uint8_t color)
 {
-    const unsigned size=hlf_size_for_style(style);
-    const int baseline=y+(int)(size*84+50)/100;
+    const unsigned target=cd_font_target(style);
+    const unsigned size=target?cd_font_source(style):hlf_size_for_style(style);
+    const int baseline=y+(int)((target?target:size)*84+50)/100;
     while(*value){
         unsigned code=next_code(&value);
         hlf_glyph_t g;
         const int advance=glyph_advance(code,style);
         if(hlf_lookup(code,size,&g)){
-            if(g.width&&g.height) add((draw_op_t){.shape=NATIVE_GLYPH,.x=x+g.bearing_x,.y=baseline-g.bearing_y,
-                .w=g.width,.h=g.height,.scale=g.stride,.color=color,.bits=g.bits});
+            if(g.width&&g.height){
+                const int t=target?(int)target:(int)g.size,src=(int)g.size;
+                add((draw_op_t){.shape=NATIVE_GLYPH,.x=x+g.bearing_x*t/src,.y=baseline-g.bearing_y*t/src,
+                    .w=(g.width*t+src-1)/src,.h=(g.height*t+src-1)/src,
+                    .scale=target?(g.stride|(src<<8)|(t<<16)):g.stride,.color=color,.bits=g.bits});
+            }
         }else{
             static unsigned last_missing;
             if(last_missing!=code){ESP_LOGW("dashboard","缺字 U+%04X",code);last_missing=code;}
-            if(hlf_lookup(0x25a1,size,&g)) add((draw_op_t){.shape=NATIVE_GLYPH,.x=x+g.bearing_x,.y=baseline-g.bearing_y,
-                .w=g.width,.h=g.height,.scale=g.stride,.color=color,.bits=g.bits});
+            if(hlf_lookup(0x25a1,size,&g)){
+                const int t=target?(int)target:(int)g.size,src=(int)g.size;
+                add((draw_op_t){.shape=NATIVE_GLYPH,.x=x+g.bearing_x*t/src,.y=baseline-g.bearing_y*t/src,
+                    .w=(g.width*t+src-1)/src,.h=(g.height*t+src-1)/src,.scale=target?(g.stride|(src<<8)|(t<<16)):g.stride,.color=color,.bits=g.bits});
+            }
         }
         x+=advance;
     }
@@ -149,6 +171,7 @@ static void calendar_layout(void)
 }
 
 static int s_quote_day = -1;
+static int s_countdown_day = -1;
 enum { QUOTE_FIRST, QUOTE_SECOND, QUOTE_TITLE, QUOTE_AUTHOR, QUOTE_URL, QUOTE_FIELDS };
 static const char *const quotes[][QUOTE_FIELDS] = {
     {"直到这一刻", "我才认清自己", "《傲慢与偏见》", "简·奥斯汀", "https://www.gutenberg.org/ebooks/1342"},
@@ -458,6 +481,13 @@ bool dashboard_quote_due(void)
     struct tm local;
     const int day = quote_day(&local);
     return day >= 0 && day != __atomic_load_n(&s_quote_day, __ATOMIC_RELAXED);
+}
+
+bool dashboard_countdown_due(void)
+{
+    struct tm local;
+    const int day=quote_day(&local);
+    return day>=0 && day!=__atomic_load_n(&s_countdown_day,__ATOMIC_RELAXED);
 }
 
 static void clipped_text(int x, int y, const char *value, int scale, int width, uint8_t color, align_t align)
@@ -843,8 +873,11 @@ static bool ink(const draw_op_t *op, int dx, int dy)
         const int x = dx - op->scale, y = dy - op->scale;
         return x * x + y * y <= op->scale * op->scale;
     }
-    case NATIVE_GLYPH:
-        return (((const uint8_t *)op->bits)[dy * op->scale + dx / 8] >> (7 - dx % 8)) & 1;
+    case NATIVE_GLYPH: {
+        int stride=op->scale;
+        if(stride>255){const int src=(stride>>8)&255,target=(stride>>16)&255;dx=dx*src/target;dy=dy*src/target;stride&=255;}
+        return (((const uint8_t *)op->bits)[dy * stride + dx / 8] >> (7 - dx % 8)) & 1;
+    }
     case BITMAP: {
         const int stride = op->scale ? TODO_TEXT_WIDTH : op->w;
         if (op->scale) {
@@ -884,6 +917,54 @@ static void paint_line(int fixed)
             }
         }
     }
+}
+
+static void cd_name_text(int y,const char *name,int width,uint8_t color){
+    char label[52];const char *end=name,*p=name;int used=0;
+    const int dots=3*glyph_advance('.',CD_FONT_NAME_STYLE);
+    while(*p){const int advance=glyph_advance(next_code(&p),CD_FONT_NAME_STYLE);
+        if(used+advance+(*p?dots:0)>width||p-name>48)break;
+        used+=advance;end=p;}
+    const size_t bytes=(size_t)(end-name);memcpy(label,name,bytes);label[bytes]=0;
+    if(*end)strcpy(label+bytes,"...");
+    aligned(CD_NAME_X,y,label,CD_FONT_NAME_STYLE,color,ALIGN_LEFT,false);
+}
+static void countdown_layout(void)
+{
+    struct tm now;
+    const bool valid=dashboard_local_time(&now);
+    rect(0,0,480,CD_HEADER,INK_STRUCTURE);
+    aligned(CD_LEFT,31,"倒计时看板",CD_FONT_TITLE_STYLE,s_mono?INK_PAPER:INK_SUN,ALIGN_LEFT,false);
+    if(!valid){aligned(CD_LEFT,70,"等待时间同步",CD_FONT_SMALL_STYLE,INK_PAPER,ALIGN_LEFT,false);return;}
+    char date[32];strftime(date,sizeof(date),"%Y-%m-%d",&now);
+    size_t used=strlen(date);snprintf(date+used,sizeof(date)-used," %s",weekdays[now.tm_wday]);
+    aligned(CD_LEFT,70,date,CD_FONT_SMALL_STYLE,INK_PAPER,ALIGN_LEFT,false);
+    page_countdown_t rows[COUNTDOWN_MAX_ROWS];bool holiday_pending=false;
+    unsigned n=page_countdown_rows(&now,rows,&holiday_pending);
+    if(!n){empty_state("暂无倒计时",holiday_pending?"假期待更新":"请添加事项");return;}
+    const int pitch=CD_LIST_HEIGHT/(int)n,bar_width=CD_RIGHT-CD_LEFT;
+    for(unsigned i=0;i<n;i++){
+        const page_countdown_t *r=&rows[i];const int top=CD_LIST_TOP+(int)i*pitch, y=top+(pitch-CD_BASE_ROW)/2;
+        const uint8_t category=cd_theme_ink(r->kind);
+        const bool today=r->days==0;const uint8_t fg=today?INK_PAPER:INK_TEXT;
+        const uint8_t urgency=today?INK_PAPER:r->days<=3?INK_ALERT:r->days<=14?(r->kind==0?INK_POSITIVE:INK_STRUCTURE):(r->kind==0?INK_POSITIVE:r->kind==3?INK_STRUCTURE:INK_TEXT);
+        if(today)rect(20,top,440,pitch-2,INK_ALERT);
+        rect(CD_LEFT,y+8,CD_CATEGORY_WIDTH,CD_CATEGORY_HEIGHT,category==INK_ALERT&&today?INK_PAPER:category);
+        char number[16];snprintf(number,sizeof(number),"%d",r->days);
+        const int number_width=(int)strlen(number)*29;
+        const int name_width=r->days<=1?300:CD_RIGHT-CD_UNIT_FONT-12-number_width-CD_NAME_X-12;
+        cd_name_text(y+CD_NAME_Y,r->name,name_width,fg);
+        if(r->days<=1)aligned(CD_RIGHT,y+CD_VALUE_Y,today?"今天":"明天",CD_FONT_NAME_STYLE,urgency,ALIGN_RIGHT,false);
+        else {aligned(CD_RIGHT,y+CD_VALUE_Y,"天",CD_FONT_UNIT_STYLE,urgency,ALIGN_RIGHT,false);aligned(CD_RIGHT-CD_UNIT_FONT-5,y+CD_VALUE_Y,number,CD_FONT_VALUE_STYLE,urgency,ALIGN_RIGHT,false);}
+        aligned(CD_NAME_X,y+CD_DATE_Y,r->date,CD_FONT_SMALL_STYLE,fg,ALIGN_LEFT,false);
+        if(r->days>=14){char approx[32];if(r->days>=60)snprintf(approx,sizeof(approx),"约%d个月",(r->days+15)/30);else snprintf(approx,sizeof(approx),"约%d周",(r->days+3)/7);aligned(CD_RIGHT,y+CD_DATE_Y,approx,CD_FONT_SMALL_STYLE,fg,ALIGN_RIGHT,false);}
+        rect(CD_LEFT,y+CD_BAR_Y,bar_width,CD_BAR_HEIGHT,today?INK_PAPER:INK_TEXT);
+        rect(CD_LEFT+2,y+CD_BAR_Y+2,bar_width-4,CD_BAR_HEIGHT-4,today?INK_ALERT:INK_PAPER);
+        const int width=(bar_width-4)*r->progress/100;
+        if(width>0)rect(CD_LEFT+2,y+CD_BAR_Y+2,width,CD_BAR_HEIGHT-4,today?INK_PAPER:urgency);
+    }
+    char footer_text[40];snprintf(footer_text,sizeof(footer_text),"按日期排序 · 共%u项",n);
+    aligned(CD_RIGHT,CD_FOOTER_Y,footer_text,1,INK_TEXT,ALIGN_RIGHT,false);
 }
 
 static uint8_t panel_pixel(int x, int y)
@@ -928,6 +1009,7 @@ esp_err_t dashboard_show(screen_mode_t mode, unsigned rotation)
     else if (mode == SCREEN_MODE_WEATHER) weather_layout();
     else if (mode == SCREEN_MODE_TODO) todo_layout();
     else if (mode == SCREEN_MODE_TRIP) trip_layout();
+    else if (mode == SCREEN_MODE_COUNTDOWN) { struct tm local;day=quote_day(&local);countdown_layout(); }
     else if (mode == SCREEN_MODE_QUOTE || mode == SCREEN_MODE_HISTORY) {
         struct tm local;
         day = quote_day(&local);
@@ -938,5 +1020,6 @@ esp_err_t dashboard_show(screen_mode_t mode, unsigned rotation)
     if (err == ESP_OK && (mode == SCREEN_MODE_QUOTE || mode == SCREEN_MODE_HISTORY)) {
         __atomic_store_n(&s_quote_day, day, __ATOMIC_RELAXED);
     }
+    if(err==ESP_OK && mode==SCREEN_MODE_COUNTDOWN) __atomic_store_n(&s_countdown_day,day,__ATOMIC_RELAXED);
     return err;
 }

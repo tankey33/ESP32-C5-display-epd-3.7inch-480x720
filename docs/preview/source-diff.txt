@@ -1,0 +1,12 @@
+source/CMakeLists.txt
+source/main/web_server/web_server.c
+source/main/dashboard/countdown_date.h
+source/main/dashboard/page_data.h
+source/main/dashboard/dashboard_draw.c
+source/main/dashboard/countdown_theme.h
+source/main/dashboard/page_data.c
+source/main/web_server/www/eink_worker.js
+source/main/web_server/www/eink_pipeline.js
+source/main/web_server/www/index.html
+source/main/web_server/www/app.js
+source/main/web_server/www/app.css

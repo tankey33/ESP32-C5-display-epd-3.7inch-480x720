@@ -553,17 +553,17 @@ screen_mode_t screen_rotation_current_mode(void)
     return __atomic_load_n(&s_mode, __ATOMIC_ACQUIRE);
 }
 
-uint8_t screen_rotation_available_modes(void)
+uint16_t screen_rotation_available_modes(void)
 {
     const unsigned album = __atomic_load_n(&s_album_available, __ATOMIC_ACQUIRE)
         ? (1U << SCREEN_MODE_PHOTO) : 0;
     return album | __atomic_load_n(&s_saved_mask, __ATOMIC_ACQUIRE) |
         (1U << SCREEN_MODE_CALENDAR) | (1U << SCREEN_MODE_WEATHER) |
         (1U << SCREEN_MODE_QUOTE) | (1U << SCREEN_MODE_TODO) |
-        (1U << SCREEN_MODE_TRIP) | (1U << SCREEN_MODE_HISTORY);
+        (1U << SCREEN_MODE_TRIP) | (1U << SCREEN_MODE_HISTORY) | (1U << SCREEN_MODE_COUNTDOWN);
 }
 
-screen_mode_t screen_rotation_next_mode(uint8_t enabled)
+screen_mode_t screen_rotation_next_mode(uint16_t enabled)
 {
     enabled &= screen_rotation_available_modes();
     const unsigned start = s_mode == SCREEN_MODE_COUNT ? 0 : (s_mode + 1) % SCREEN_MODE_COUNT;

@@ -58,7 +58,7 @@ static bool wifi_mgr_is_sta_up(void) {return false;}
     declarations += without_includes((DASH / "dashboard.h").read_text(encoding="utf8"))
     declarations += without_includes((DASH / "page_data.h").read_text(encoding="utf8"))
     preamble, rest = src.split("void dashboard_quote_init(void)", 1)
-    preamble = re.sub(r'^#include "(?!(?:native_font|dashboard_layout)[.])[^"]+"\s*$', '', preamble, flags=re.M)
+    preamble = re.sub(r'^#include "(?!(?:native_font|dashboard_layout|countdown_theme)[.])[^"]+"\s*$', '', preamble, flags=re.M)
     font = (DASH / "native_font.bin").read_bytes()
     renderer = rest[rest.index("static void clipped_text"):rest.index("static uint8_t panel_pixel")]
     ui = (MAIN / "screen_ui/screen_ui.c").read_text(encoding="utf8")

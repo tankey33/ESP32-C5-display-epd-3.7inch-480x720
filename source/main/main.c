@@ -42,6 +42,7 @@ static bool s_management_close_pending;
 #define SCREEN_EVENT_WEATHER_DATA (1u << (9u + SCREEN_MODE_COUNT))
 #define SCREEN_EVENT_LAN_READY (1u << (10u + SCREEN_MODE_COUNT))
 #define SCREEN_EVENT_HISTORY_DATA (1u << (11u + SCREEN_MODE_COUNT))
+#define SCREEN_EVENT_COUNTDOWN_DATA (1u << (12u + SCREEN_MODE_COUNT))
 #define POWER_DOUBLE_CLICK_TICKS pdMS_TO_TICKS(450)
 
 void app_display_wifi(void)
@@ -95,6 +96,12 @@ void app_display_history_data_changed(void)
 {
     if (s_screen_task && screen_rotation_current_mode() == SCREEN_MODE_HISTORY)
         xTaskNotify(s_screen_task, SCREEN_EVENT_HISTORY_DATA, eSetBits);
+}
+
+void app_display_countdown_data_changed(void)
+{
+    if (s_screen_task && screen_rotation_current_mode() == SCREEN_MODE_COUNTDOWN)
+        xTaskNotify(s_screen_task, SCREEN_EVENT_COUNTDOWN_DATA, eSetBits);
 }
 
 static void lock_idle_display(void)
@@ -256,11 +263,11 @@ static void screen_task(void *arg)
             if (qr_wait < wait_ms) wait_ms = qr_wait;
         }
         const screen_mode_t displayed = screen_rotation_current_mode();
-        if (!hidden && !pairing && (displayed == SCREEN_MODE_QUOTE || displayed == SCREEN_MODE_HISTORY)) {
+        if (!hidden && !pairing && (displayed == SCREEN_MODE_QUOTE || displayed == SCREEN_MODE_HISTORY || displayed == SCREEN_MODE_COUNTDOWN)) {
             struct tm local;
             int64_t quote_wait = 60000;
             if (dashboard_local_time(&local)) {
-                quote_wait = dashboard_quote_due()
+                quote_wait = (displayed == SCREEN_MODE_COUNTDOWN ? dashboard_countdown_due() : dashboard_quote_due())
                     ? (quote_retry_at - before_wait) / 1000
                     : (86400 - local.tm_hour * 3600 - local.tm_min * 60 - local.tm_sec) * 1000LL;
             }
@@ -416,6 +423,9 @@ static void screen_task(void *arg)
         } else if (!manual && !pairing && (events & SCREEN_EVENT_HISTORY_DATA) &&
                 !screen_rotation_hidden() && screen_rotation_current_mode() == SCREEN_MODE_HISTORY) {
             draw_mode(SCREEN_MODE_HISTORY);
+        } else if (!manual && !pairing && (events & SCREEN_EVENT_COUNTDOWN_DATA) &&
+                !screen_rotation_hidden() && screen_rotation_current_mode() == SCREEN_MODE_COUNTDOWN) {
+            draw_mode(SCREEN_MODE_COUNTDOWN);
         }
         const screen_mode_t current = screen_rotation_current_mode();
         const bool connected = wifi_mgr_management_active() && wifi_mgr_is_sta_up();
@@ -426,8 +436,8 @@ static void screen_task(void *arg)
             unlock_idle_display();
         }
         if (!pairing && !screen_rotation_hidden() && !web_server_screen_busy() &&
-                (current == SCREEN_MODE_QUOTE || current == SCREEN_MODE_HISTORY) &&
-                now >= quote_retry_at && dashboard_quote_due()) {
+                (current == SCREEN_MODE_QUOTE || current == SCREEN_MODE_HISTORY || current == SCREEN_MODE_COUNTDOWN) &&
+                now >= quote_retry_at && (current == SCREEN_MODE_COUNTDOWN ? dashboard_countdown_due() : dashboard_quote_due())) {
             quote_retry_at = now + 60 * 1000000;
             show_mode(current);
         }

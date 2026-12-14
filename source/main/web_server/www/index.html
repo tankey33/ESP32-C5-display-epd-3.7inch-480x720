@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#e7e7e4" />
   <title>Eink E6 3.7</title>
   <script src="/vue.global.prod.js"></script>
-  <script src="/eink_pipeline.js?v=202612021"></script>
+  <script src="/eink_pipeline.js?v=202612143"></script>
   <script src="/weather.js"></script>
   <link rel="stylesheet" href="/app.css">
 </head>
@@ -68,6 +68,7 @@
       <button type="button" :class="{ active: tab === 'todo' }" :disabled="busy" @click="switchTab('todo')">待办</button>
       <button type="button" :class="{ active: tab === 'quote' }" :disabled="busy" @click="switchTab('quote')">日历日签</button>
       <button type="button" :class="{ active: tab === 'trip' }" :disabled="busy" @click="switchTab('trip')">行程</button>
+      <button type="button" :class="{ active: tab === 'countdown' }" :disabled="busy" @click="switchTab('countdown')">倒计时</button>
       <button type="button" :class="{ active: tab === 'history' }" :disabled="busy" @click="switchTab('history')">历史今天</button>
       </div>
       <div class="tab-group" aria-label="设备设置">
@@ -91,7 +92,7 @@
 
     <section v-show="tab === 'about'" class="panel" aria-label="关于与数据来源">
       <h2>关于与数据来源</h2>
-      <p>固件 {{ screenInfoStatus.version || 'v2026.12.02.1' }} · {{ screenInfoStatus.build || '构建信息未读取' }}</p>
+      <p>固件 {{ screenInfoStatus.version || 'v2026.12.14.3' }} · {{ screenInfoStatus.build || '构建信息未读取' }}</p>
       <p>天气：<a href="https://open-meteo.com/en/license" target="_blank" rel="noopener">Open-Meteo</a>（<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>）；数据经单位换算与摘要显示。免费 API 适用非商业服务条款。</p>
       <p>空气质量：<a href="https://open-meteo.com/en/docs/air-quality-api" target="_blank" rel="noopener">Open-Meteo / CAMS</a>，<a href="https://ads.atmosphere.copernicus.eu/licences/licence-to-use-copernicus-products">Copernicus 产品许可</a>。US AQI 与中国 AQI 标准不同。</p>
       <p>国内天气：<a href="https://m.nmc.cn/publish/cms/view/722665831f0a4e98800c41e691444963.html">中央气象台网站声明</a>；重新分发或商用需核实授权。</p>
@@ -112,6 +113,7 @@
         <div><strong>最近校时</strong><div>{{ formatSyncTime(syncStatus.clock) }}</div></div>
         <div><strong>天气同步</strong><div>{{ formatSyncTime(syncStatus.weather) }}</div></div>
         <div><strong>历史同步</strong><div>{{ formatSyncTime(syncStatus.history) }}</div></div>
+        <div><strong>假期同步</strong><div>{{ formatSyncTime(syncStatus.holidays) }}</div></div>
         <div><strong>当前屏幕</strong><div>{{ displayPages.find(page => page.id === activeScreen)?.name || '—' }}</div></div>
         <div><strong>下次重试</strong><div>{{ formatSyncTime(syncStatus.retry) }}</div></div>
       </div>
@@ -252,6 +254,63 @@
       <p class="hint">可选一条上屏，或自动显示最近的未结束行程。抵达日期过去 7 天后自动删除，也可手动删除。</p>
       <p class="hint">跨天行程请填写抵达日期，时间按北京时间填写。</p>
       <p class="status" role="status">{{ tripStatus }}</p>
+    </section>
+
+    <section v-show="tab === 'countdown'" class="panel cd-panel" aria-label="倒计时看板">
+      <h2>倒计时看板</h2>
+      <div class="cd-card cd-preview"><h3>屏幕预览 <small>480 × 720</small></h3>
+        <svg viewBox="0 0 480 720" role="img" aria-label="倒计时屏幕模拟预览" xmlns="http://www.w3.org/2000/svg">
+          <rect width="480" height="720" :fill="cdColor(1)"/><rect width="480" :height="cdGeometry.header" :fill="cdColor(5)"/>
+          <text :x="cdGeometry.left" y="43" :font-size="cdGeometry.titleFont" font-weight="700" :fill="cdColor(cdMono()?1:2)">倒计时看板</text>
+          <text :x="cdGeometry.left" y="78" :font-size="cdGeometry.smallFont" :fill="cdColor(1)">{{cdToday()}} {{cdWeek(cdToday())}}</text>
+          <g v-for="(r,i) in cdRows" :key="i" :transform="'translate(0,'+cdRowY(i)+')'">
+            <rect v-if="r.days===0" x="20" :y="-Math.floor((cdPitch()-cdGeometry.baseRow)/2)" width="440" :height="cdPitch()-2" :fill="cdColor(3)"/>
+            <rect :x="cdGeometry.left" y="8" :width="cdGeometry.categoryWidth" :height="cdGeometry.categoryHeight" :fill="r.days===0&&r.kind===2?cdColor(1):cdGroupColor(r.kind)"/>
+            <text :x="cdGeometry.nameX" :y="cdGeometry.nameY+11" :font-size="cdGeometry.nameFont" font-weight="700" :fill="r.days===0?cdColor(1):cdColor(0)">{{cdName(r)}}</text>
+            <text :x="cdGeometry.right" :y="cdGeometry.valueY+15" text-anchor="end" font-weight="700" :font-size="r.days<=1?cdGeometry.nameFont:cdGeometry.valueFont" :fill="cdUrgency(r)">{{r.days<=1?cdDays(r):r.days}}<tspan v-if="r.days>1" :font-size="cdGeometry.unitFont">天</tspan></text>
+            <text :x="cdGeometry.nameX" :y="cdGeometry.dateY+8" :font-size="cdGeometry.smallFont" :fill="r.days===0?cdColor(1):cdColor(0)">{{r.date}}</text>
+            <text :x="cdGeometry.right" :y="cdGeometry.dateY+8" :font-size="cdGeometry.smallFont" text-anchor="end" :fill="r.days===0?cdColor(1):cdColor(0)">{{cdApprox(r)}}</text>
+            <rect :x="cdGeometry.left" :y="cdGeometry.barY" :width="cdGeometry.right-cdGeometry.left" :height="cdGeometry.barHeight" :fill="r.days===0?cdColor(1):cdColor(0)"/><rect :x="cdGeometry.left+2" :y="cdGeometry.barY+2" :width="cdGeometry.right-cdGeometry.left-4" :height="cdGeometry.barHeight-4" :fill="r.days===0?cdColor(3):cdColor(1)"/><rect :x="cdGeometry.left+2" :y="cdGeometry.barY+2" :width="Math.floor((cdGeometry.right-cdGeometry.left-4)*r.progress/100)" :height="cdGeometry.barHeight-4" :fill="cdUrgency(r)"/>
+          </g>
+          <text v-if="!cdRows.length" x="240" y="340" text-anchor="middle" font-size="28" :fill="cdColor(0)">暂无倒计时</text>
+          <text :x="cdGeometry.right" :y="cdGeometry.footerY+8" text-anchor="end" font-size="20" :fill="cdColor(0)">按日期排序 · 共{{cdRows.length}}项</text>
+        </svg><p class="hint">版式与设备共用坐标规则；网页字体为近似预览。</p>
+      </div>
+      <fieldset class="cd-fieldset" :disabled="!countdownLoaded || countdownBusy">
+        <div class="cd-card"><h3>显示规则</h3>
+          <label class="cd-toggle">自动显示中国法定假期<input type="checkbox" role="switch" v-model="countdown.holidays"></label>
+          <label class="cd-toggle">显示自然周末<input type="checkbox" role="switch" v-model="countdown.weekend"></label>
+          <label class="cd-toggle">显示发薪日 / 账单日<input type="checkbox" role="switch" v-model="countdown.salary"></label>
+          <div class="cd-grid"><label>最多显示条数<select v-model.number="countdown.maxRows"><option v-for="n in 6" :value="n">{{n}} 项</option></select></label><label>提醒策略<select v-model="countdown.fixed"><option :value="false">智能（推荐）</option><option :value="true">固定天数</option></select></label></div>
+          <div v-if="!countdown.fixed" class="cd-grid"><label>法定假期窗口（天）<input type="number" min="0" max="366" v-model.number="countdown.holidayLead"></label><label>周末窗口（天）<input type="number" min="0" max="31" v-model.number="countdown.weekendLead"></label></div>
+          <div v-if="!countdown.fixed" class="cd-grid"><label class="cd-toggle">假期始终显示<input type="checkbox" role="switch" v-model="countdown.holidayAlways"></label><label class="cd-toggle">周末始终显示<input type="checkbox" role="switch" v-model="countdown.weekendAlways"></label></div>
+          <label v-if="countdown.fixed">统一提醒窗口（天）<input type="number" min="0" max="366" v-model.number="countdown.fixedLead"></label>
+        </div>
+        <div class="cd-card"><h3>事项列表 <small>{{countdown.items.length}} / 12</small></h3>
+          <label>搜索<input type="search" v-model="cdSearch" placeholder="按名称筛选"></label>
+          <div class="cd-grid"><label>新增模板<select v-model.number="cdTemplate"><option v-for="(t,i) in cdTemplates" :value="i">{{t[0]}}</option></select></label><button type="button" class="ghost-btn" @click="cdAddTemplate" :disabled="countdown.items.length>=12">＋ 新增事项</button></div>
+          <details v-for="group in cdGroups" :key="group.id" class="cd-group" open>
+            <summary><i :style="{background:cdGroupColor(group.id)}"></i>{{group.name}} <small>{{group.id===0||group.id===2?cdAutomatic.filter(r=>r.kind===group.id).length:cdFiltered(group.id).length}}</small></summary>
+            <div v-if="group.id===0||group.id===2" v-for="r in cdAutomatic.filter(r=>r.kind===group.id&&r.name.includes(cdSearch))" :key="r.date+r.name" class="cd-auto"><strong>{{r.name}}</strong><span>{{r.date}} · {{cdDays(r)}}</span></div>
+            <div v-for="entry in cdFiltered(group.id)" :key="entry.i" class="cd-item" :style="{borderLeftColor:cdGroupColor(group.id)}">
+              <div class="cd-item-main"><div><strong>{{entry.item.name||'未命名'}}</strong><small>{{cdSummary(entry.item)}}</small><small v-if="!validCountdown(entry.item)" class="cd-error">请检查字段</small></div><div class="cd-result"><strong>{{cdNext(entry.item)?cdDays(cdNext(entry.item)):'已过期 / 未设置'}}</strong><small v-if="cdNext(entry.item)">{{cdNext(entry.item).date}} · {{!cdNext(entry.item).eligible?'仅当天':cdNext(entry.item).priority<3?'提醒期':'后续'}}</small></div></div>
+              <div class="cd-actions"><label class="cd-toggle">启用<input type="checkbox" role="switch" v-model="entry.item.enabled"></label><button type="button" @click="cdEditing=cdEditing===entry.i?-1:entry.i" :aria-expanded="cdEditing===entry.i">编辑</button><button type="button" @click="cdCopy(entry.i)" :disabled="countdown.items.length>=12">复制</button><button type="button" aria-label="上移" @click="cdMove(entry.i,-1)">↑</button><button type="button" aria-label="下移" @click="cdMove(entry.i,1)">↓</button><button type="button" class="cd-error" @click="cdDelete(entry.i)">删除</button></div>
+              <div v-if="cdEditing===entry.i" class="cd-edit">
+                <label>名称<input v-model.trim="entry.item.name" maxlength="16"></label>
+                <div class="cd-grid"><label>分类<select v-model.number="entry.item.category"><option v-for="g in cdGroups.filter(g=>[1,3,4].includes(g.id))" :value="g.id">{{g.name}}</option></select></label><label>重复<select v-model.number="entry.item.mode" @change="countdownModeChanged(entry.item)"><option :value="1">每年</option><option :value="2">每月</option><option :value="0">仅一次</option></select></label></div>
+                <label v-if="entry.item.mode!==2">日期 {{cdWeek(entry.item.date)}}<input type="date" :min="entry.item.mode===1?'1900-01-01':'2025-01-01'" max="2099-12-31" v-model="entry.item.date"></label>
+                <label v-else>每月几号<input type="number" min="1" max="31" v-model.number="entry.item.day"></label>
+                <label>提醒窗口（天）<input type="number" min="0" :max="countdownMaxLead(entry.item.mode)" v-model.number="entry.item.lead"></label>
+                <div class="cd-actions"><button v-for="d in [0,7,14,30]" type="button" @click="entry.item.lead=d">{{d===0?'仅当天':d+'天'}}</button></div>
+                <label class="cd-toggle">置顶（优先显示）<input type="checkbox" role="switch" v-model="entry.item.pinned"></label><label class="cd-toggle">始终显示<input type="checkbox" role="switch" v-model="entry.item.always"></label>
+                <p class="hint">窗口外可补位，0天仅当天（置顶或始终显示除外）。颜色跟随分类。</p><p v-if="!validCountdown(entry.item)" class="cd-error">名称、日期或提醒天数不合法。</p>
+              </div>
+            </div>
+          </details>
+          <button type="button" class="push" :disabled="!deviceOnline" @click="saveCountdown">保存配置</button>
+        </div>
+      </fieldset>
+      <div class="cd-card"><h3>同步与操作</h3><button type="button" class="push" :disabled="!deviceOnline" @click="requestDisplay('countdown',true)">显示已保存看板</button><div class="cd-grid"><button type="button" class="ghost-btn" :disabled="countdownBusy" @click="loadCountdown">重新读取</button><button type="button" class="ghost-btn" :disabled="!deviceOnline||syncActionBusy" @click="cdSync">立即同步假期</button></div><p class="hint">最近联网校验时间：{{formatSyncTime(syncStatus.holidays)}}</p><p class="status" role="status">{{countdownMessage}} {{syncMessage}}</p></div>
     </section>
 
     <section v-show="tab === 'history'" class="panel todo-panel" aria-label="历史上的今天">
@@ -420,6 +479,7 @@
 
     <div v-show="tab === 'settings'" class="panel">
       <details><summary>照片校色与波形诊断</summary>
+        <p class="hint">原生多色波形：未启用。当前仍为六色 OTP。多相位索引转换可在电脑端离线测试；待取得 EPD037A02 专用波形、相位映射和实测色板后才可适配硬件。不要将其他型号 LUT 直接写入屏幕。</p>
         <p class="hint">三张卡直接显示原生墨色码，不经过照片量化，不写相册。固定竖屏方向。建议暂停轮播、接 USB、锁定相机曝光/白平衡并将中性白卡放在屏旁；每张刷新结束后拍摄。色卡不能直接反推电压波形。</p>
         <div class="todo-actions">
           <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline || busy" @click="calibrationPatch('card0')">A 六色基准</button>
@@ -463,7 +523,7 @@
         <div class="todo-actions">
           <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline" @click="calibrationPatch('restore')">恢复原画面</button>
           <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline" @click="savePalette">保存色板</button>
-          <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline" @click="restorePalette">恢复默认色板</button>
+          <button type="button" class="ghost-btn" :disabled="calibrationBusy || !deviceOnline" @click="restorePalette">采用建议初值并保存</button>
         </div>
         <p class="status" role="status">{{ paletteMessage }}</p>
       </details>
@@ -495,11 +555,11 @@
       <details><summary>高级刷新设置</summary>
         <label>照片刷新策略 <select v-model.number="refreshPolicy">
           <option :value="0">标准 · 原厂 OTP 单次整刷</option>
-          <option :value="1">清晰（实验） · 同帧二次整刷</option>
-          <option :value="2">省时 · 单次整刷，不额外清屏</option>
+          <option :value="1">双刷（实验） · 同帧二次整刷</option>
+          
           <option :value="3">完整初始化（实验） · 每帧重设原厂 OTP</option>
         </select></label>
-        <p class="hint">清晰模式约需两倍刷屏时间及能耗，改善残影的程度需实测。省时模式不缩短原厂波形。完整初始化模式在复位后重新配置已有面板寄存器并显式选择原厂 OTP，保持单次整刷。并非新 RAM LUT，效果需要实拍对照；温度保持原厂固定值。</p>
+        <p class="hint">清晰模式约需两倍刷屏时间及能耗，改善残影的程度需实测。旧省时策略与标准等效，界面统一显示为标准。完整初始化模式在复位后重新配置已有面板寄存器并显式选择原厂 OTP，保持单次整刷。并非新 RAM LUT，效果需要实拍对照；温度保持原厂固定值。</p>
         <button class="ghost-btn" type="button" :disabled="!deviceOnline || busy" @click="saveRefreshPolicy">保存刷新策略</button>
         <p class="status">{{ refreshPolicyMessage }}</p>
       </details>
@@ -557,23 +617,26 @@
 
     <div v-show="tab === 'text' || tab === 'image'" class="editor-layout media-workspace">
       <section class="preview-pane" aria-label="屏幕预览">
-        <div class="preview-heading"><strong>屏幕预览</strong><span>480 × 720</span></div>
+        <div class="preview-heading"><strong>屏幕预览</strong><span>{{ panelWidth }} × {{ panelHeight }}</span></div>
         <div class="preview-frame" :class="{ dragging, 'has-img': imageEl, 'pixel-inspect': previewPixels }"
              @pointerdown="onPanStart" @pointermove="onPanMove" @pointerup="onPanEnd"
              @pointercancel="onPanEnd" @lostpointercapture="onPanEnd">
           <canvas ref="canvas" :width="panelWidth" :height="panelHeight" aria-label="六色画面预览"></canvas>
           <canvas v-show="tab === 'image' && imageEl && !showOriginal && !previewPixels && !dragging" ref="appearanceCanvas"
-                  class="appearance-canvas" width="240" height="360" aria-hidden="true"></canvas>
+                  class="appearance-canvas" :width="panelWidth/2" :height="panelHeight/2" aria-hidden="true"></canvas>
           <div v-if="tab === 'image' && !imageEl" class="preview-empty"><strong>选择一张图片</strong><span>拖入、粘贴或点击按钮载入</span></div>
           <div v-if="tab === 'image' && imageEl && regionUpdate" class="update-outline"
                :style="{ left:updateRect.x/panelWidth*100+'%', top:updateRect.y/panelHeight*100+'%', width:updateRect.width/panelWidth*100+'%', height:updateRect.height/panelHeight*100+'%' }"></div>
           <span v-if="tab === 'image' && previewBusy" class="preview-badge" role="status">正在生成预览…</span>
         </div>
+        <details v-if="tab === 'image' && imageEl" class="edit-group" open><summary>处理前（相同取景）</summary><canvas ref="photoCompare" :width="panelWidth" :height="panelHeight" style="display:block;width:min(100%,240px);height:auto;margin:auto"></canvas></details>
         <div v-if="tab === 'image' && imageEl" class="preview-controls">
           <label><input type="checkbox" v-model="showOriginal" @change="scheduleDither">查看原始取景</label>
-          <label><input type="checkbox" v-model="previewPixels" :disabled="showOriginal">查看抖动像素</label><span><span v-if="previewBusy" role="status">转换 {{ conversionProgress }}%</span> <span v-else>{{ usedColors }} / 6 色</span></span>
+          <label><input type="checkbox" v-model="previewPixels" :disabled="showOriginal">实际发送点阵（取消勾选为缩小混色示意）</label><span><span v-if="previewBusy" role="status">转换 {{ conversionProgress }}%</span> <span v-else>{{ usedColors }} / 6 色</span></span>
         </div>
-        <p class="preview-tip">{{ tab === 'text' ? '预览仅供参考，实屏颜色受环境光影响。' : imageEl ? '拖动调整取景 · 滚轮缩放 · 实屏颜色受环境光影响' : '图片在本地浏览器处理，发送时仅上传六色点阵。' }}</p>
+        <button v-if="photoTrace && tab === 'image'" type="button" class="ghost-btn" @click="exportPhotoTrace">导出最近传图诊断</button>
+        <p v-if="tab==='image'&&imageEl" class="hint">横图默认旋转后按比例裁剪，可手动旋转/取景。若连续切图有残影，建议先清屏再重新发送。</p>
+        <p class="preview-tip">{{ tab === 'text' ? '预览仅供参考，实屏颜色受环境光影响。' : imageEl ? '预览与发送使用同一墨色点阵；实屏仍受波形、反射色与环境光影响' : '图片在本地浏览器处理，发送时仅上传六色点阵。' }}</p>
       </section>
       <section class="editor-controls" aria-label="画面编辑">
     <div v-show="tab === 'text'" class="panel" :inert="busy">
@@ -624,6 +687,19 @@
               @dragleave.prevent="draggingFile = false" @drop.prevent="onDrop">
         {{ draggingFile ? '松开载入' : '选择图片 · 可多选或拖入' }}
       </button>
+      <div class="field">照片模式</div>
+      <div class="style-grid">
+        <button v-for="m in photoModes" :key="m.id" type="button" class="style-card" :disabled="busy"
+          :class="{active:inkEngine===m.id}" :aria-pressed="inkEngine===m.id" @click="changeInkEngine(m.id)">
+          <strong>{{m.name}} <span v-if="imageEl&&recommendedMode===m.id">· 推荐</span></strong><small>{{m.note}}</small>
+        </button>
+      </div>
+      <p class="hint" v-if="!photoModes.some(m=>m.id===inkEngine)">正在使用历史对照算法；点击上方任一模式恢复日常处理。</p>
+      <div class="quant-row">
+        <button type="button" :disabled="busy" :class="{active:quant==='color'}" @click="setQuant('color')">彩色</button>
+        <button type="button" :disabled="busy" :class="{active:quant==='gray'}" @click="setQuant('gray')">灰度</button>
+      </div>
+      <p class="hint">单张预览与相册批量上传共用此设置；已有相册帧不重新量化。</p>
       <p v-if="albumFiles.length" class="hint">已选 {{ albumFiles.length }} 张照片</p>
       <button class="ghost-btn" type="button" :disabled="busy || !albumFiles.length || !albumMounted"
         @click="uploadAlbumFiles">上传到 SD 相册</button>
@@ -651,7 +727,7 @@
       <p v-if="imageName" class="img-meta">{{ imageName }} · {{ imgW }}×{{ imgH }}</p>
       <p class="hint">自动裁剪为屏幕比例，可拖动预览调整取景。</p>
 
-        <div class="mode-note"><strong>六色抖动</strong><span>黑、白、黄、红、蓝、绿 · 全屏刷新</span></div>
+        <div class="mode-note"><strong>六色墨水屏</strong><span>实测色板 · 原厂整刷</span></div>
       <template v-if="imageEl">
         <details class="edit-group" open><summary>取景与旋转</summary><div class="group-body">
         <div class="slider">
@@ -683,34 +759,16 @@
         </div>
 
         </div></details>
-        <details class="edit-group" open><summary>六色混色与风格</summary><div class="group-body">
-        <div class="field">颜色</div>
-        <div class="quant-row">
-          <button type="button" :class="{ active: quant === 'gray' }" @click="setQuant('gray')">灰度</button>
-          <button type="button" :class="{ active: quant === 'color' }" @click="setQuant('color')">彩色</button>
-        </div>
-
-        <div class="field">图像风格</div>
-        <div class="style-grid">
-          <button v-for="s in renderStyles" :key="s.id" class="style-card" type="button"
-                  :class="{ active: renderStyle === s.id }" @click="setRenderStyle(s.id)">
-            <strong>{{ s.name }}</strong><small>{{ s.note }}</small>
-          </button>
-        </div>
-
-        <div class="field" v-if="!recipeMode">混色细节</div>
-        <p class="hint" v-if="!recipeMode">用六种墨色的疏密表现更多层次，可先对照预览再发送。</p>
-        <div class="style-grid" v-if="!recipeMode">
-          <button v-for="m in ditherModes" :key="m.id" class="style-card" type="button"
-                  :class="{ active: ditherQuality === m.id }" @click="setDitherQuality(m.id)">
-            <strong>{{ m.name }}</strong><small>{{ m.note }}</small>
-          </button>
-        </div>
-
-        <p class="hint">标准模式使用实测混色响应（采用实拍色板时）；保色适合插画，柔和适合人像。经典与旧细腻算法保留用于对照。</p>
-        <label>照片算法 <select v-model="inkEngine" @change="changeInkEngine">
-          <option value="standard">标准（均衡）</option><option value="fine">细腻</option><option value="art">保色（插画）</option><option value="portrait">柔和（人像）</option><option value="sharp">锐利</option><option value="vivid">鲜艳</option><option value="text">文本／线稿</option><option value="v2">旧细腻（对照）</option><option value="clean">六色净化（旧版）</option><option value="legacy">经典</option>
-        </select></label>
+        <progress v-if="previewBusy" :value="conversionProgress" max="100" aria-label="预览生成进度"></progress>
+        <details class="edit-group"><summary>高级图像参数与对照</summary><div class="group-body">
+        <p class="hint">默认由照片模式选择配方。仅需要对照或微调时展开；纯白和近黑保护在未手动调色时生效。</p>
+        <details class="ink-settings"><summary>历史算法对照</summary>
+          <div class="style-grid">
+            <button type="button" class="style-card" :class="{active:inkEngine==='standard-old'}" @click="changeInkEngine('standard-old')">旧均衡（.3）</button>
+            <button type="button" class="style-card" :class="{active:inkEngine==='legacy'}" @click="changeInkEngine('legacy')">经典</button>
+          </div>
+          <p class="hint">仅用于诊断。返回日常模式请点击上方均衡、保色或文字线稿。</p>
+        </details>
         <details class="ink-settings">
           <summary>色板校准与抖动</summary>
           <p class="hint">{{ measuredPaletteActive ? '实拍色板 · 分色对响应已启用' : '通用／自定义色板 · 使用理论混色响应' }}</p>
@@ -730,22 +788,22 @@
               <option value="floyd">Floyd–Steinberg</option><option value="atkinson">Atkinson</option>
               <option value="stucki">Stucki</option><option value="sierra">Sierra-3</option><option value="jarvis">Jarvis</option><option value="bayer">Bayer（经典）</option>
             </select></label>
-            <label>{{ recipeMode ? '混色强度' : '扩散强度' }} <input type="range" min="0" max="100" v-model.number="inkStrength" @change="scheduleDither"></label>
-            <label v-if="!recipeMode">误差上限 <input type="range" min=".05" max="1" step=".05" v-model.number="inkCap" @change="scheduleDither"></label>
-            <label v-if="!recipeMode"><input type="checkbox" v-model="inkSerpentine" @change="scheduleDither">蛇形扫描</label>
+            <label>{{ ['standard','art'].includes(inkEngine) ? '扩散强度（相对模式默认）' : recipeMode ? '混色强度' : '扩散强度' }} <input type="range" min="0" max="100" v-model.number="inkStrength" @change="scheduleDither"></label>
+            <label v-if="!recipeMode || ['standard','art'].includes(inkEngine)">误差上限 <input type="range" min=".05" max="1" step=".05" v-model.number="inkCap" @change="scheduleDither"></label>
+            <label v-if="!recipeMode || ['standard','art'].includes(inkEngine)"><input type="checkbox" v-model="inkSerpentine" @change="scheduleDither">蛇形扫描</label>
             <button type="button" class="ghost-btn" :disabled="!deviceOnline || busy" @click="savePalette">保存色板到设备</button>
           </div>
-          <div v-if="inkEngine !== 'legacy' && inkEngine !== 'clean'" class="sync-grid">
-            <label v-for="spec in [['tone','色调映射',1],['vivid','色度',2],['wL','亮度权重',2],['wC','色度权重',2],['noise','阈值扰动',.4],['edge','边缘保护',1],['sharpness','锐化',1]]" :key="spec[0]">
+          <div v-if="inkEngine !== 'legacy' && inkEngine !== 'clean' && inkEngine !== 'text'" class="sync-grid">
+            <label v-for="spec in (['standard','art'].includes(inkEngine)?[['tone','色调映射',1],['wL','亮度权重',2],['wC','色度权重',2],['sharpness','锐化',1]]:[['tone','色调映射',1],['vivid','色度',2],['wL','亮度权重',2],['wC','色度权重',2],['noise','阈值扰动',.25],['edge','边缘保护',1],['sharpness','锐化',1]])" :key="spec[0]">
               {{ spec[1] }} <input type="number" min="0" :max="spec[2]" step=".05" placeholder="模式默认" v-model.number="advancedInk[spec[0]]" @change="scheduleDither">
             </label>
-            <label v-if="!recipeMode || !measuredPaletteActive">点增益 n <input type="number" min="1" max="2" step=".05" v-model.number="advancedInk.dotGain" @change="scheduleDither"></label>
+            <label v-if="!['standard','art'].includes(inkEngine) && (!recipeMode || !measuredPaletteActive)">点增益 n <input type="number" min="1" max="2" step=".05" v-model.number="advancedInk.dotGain" @change="scheduleDither"></label>
   
           </div>
-          <button type="button" class="ghost-btn" :disabled="!deviceOnline || busy" @click="restorePalette">恢复默认色板</button>
+          <button type="button" class="ghost-btn" :disabled="!deviceOnline || busy" @click="restorePalette">采用建议初值并保存</button>
           <p class="status" role="status">{{ paletteMessage }}</p>
         </details>
-        <progress v-if="previewBusy" :value="conversionProgress" max="100" aria-label="预览生成进度"></progress>
+
         <template v-if="renderStyle !== 'flat' && !recipeMode">
           <div class="field">六色降噪</div>
           <div class="style-grid">
@@ -852,6 +910,6 @@
     </div>
   </div>
 
-  <script src="/app.js?v=202612021"></script>
+  <script src="/app.js?v=202612143"></script>
 </body>
 </html>

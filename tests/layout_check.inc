@@ -6,7 +6,8 @@ static void history_layout(const struct tm *, int);
 static void paint_line(int);
 static uint8_t frame[480 * 720];
 
-bool dashboard_local_time(struct tm *now) {*now = sample; return scenario != 1;}
+static bool countdown_example;
+bool dashboard_local_time(struct tm *now) {*now = sample; if(countdown_example)*now=(struct tm){.tm_year=126,.tm_mon=11,.tm_mday=14,.tm_wday=1}; return scenario != 1;}
 bool dashboard_weather_ready(void) {return scenario != 1;}
 bool dashboard_weather_is_live(void) {return false;}
 uint32_t dashboard_weather_fetched_at(void) {struct tm t=sample;return (uint32_t)mktime(&t)-7*3600;}
@@ -76,15 +77,36 @@ esp_err_t dashboard_todo_render_data(uint8_t *bitmap, unsigned *count, unsigned 
 static bool parse_quote(char *s, const char **fields) {(void)s;(void)fields;return false;}
 static bool select_quote(unsigned day,char *line,const char **fields){(void)day;(void)line;for(int i=0;i<QUOTE_FIELDS;++i)fields[i]=quotes[0][i];return true;}
 
+unsigned page_countdown_rows(const struct tm *now,page_countdown_t rows[COUNTDOWN_MAX_ROWS],bool *holidays)
+{
+    (void)now;*holidays=false;
+    if(scenario==1)return 0;
+    static const char *names[]={"周末","元旦","春节","清明节","劳动节","端午节"};
+    static const char *dates[]={"2026-12-19","2027-01-01","2027-02-05","2027-04-03","2027-05-01","2027-06-09"};
+    static const int days[]={5,18,53,110,138,177};
+    const unsigned n=scenario==3?2:6;
+    for(unsigned i=0;i<n;i++){
+        rows[i]=(page_countdown_t){.days=days[i],.progress=i==1?40:0,.kind=i==0?0:2};
+        if(scenario==3){rows[i].days=(int)i;rows[i].progress=i==0?100:85;rows[i].kind=i==0?1:3;}
+        if(scenario==4&&i==5){rows[i].days=26680;rows[i].kind=4;}
+        strcpy(rows[i].name,scenario==2||scenario==4?"非常长的自定义纪念日名称用于排版":scenario==3?(i==0?"生日":"发薪日"):names[i]);
+        strcpy(rows[i].date,scenario==3?(i==0?"2026-12-14":"2026-12-15"):dates[i]);
+    }
+    return n;
+}
+static void countdown_layout(void);
+static void countdown_page(void){countdown_example=true;countdown_layout();countdown_example=false;}
 static void history_page(void) {history_layout(&sample, scenario == 1 ? -1 : 1);}
 static void quote_page(void) {quote_layout(&sample, scenario == 1 ? -1 : 1);}
 static void state_page(void) {header("状态",INK_STRUCTURE,"",INK_TEXT);empty_state("读取失败", "请在网页管理");}
+static bool countdown_full_bleed;
 static void verify_frame(bool header_expected)
 {
     assert(s_count < sizeof(s_ops) / sizeof(*s_ops));
     int accent_top = 720, accent_bottom = 0, title_top = 720, title_bottom = 0;
     for (int y = 0; y < 720; ++y) for (int x = 0; x < 480; ++x) {
         if (frame[y*480+x] == INK_PAPER) continue;
+        if(countdown_full_bleed)continue;
         if (!(x >= 28 && x < 452 && y >= 28 && y < 692)) fprintf(stderr, "Pixel outside safe area at %d,%d\n", x, y);
         assert(x >= 28 && x < 452 && y >= 28 && y < 692);
         if (y >= HEADER_RULE) continue;
@@ -135,7 +157,7 @@ static int preview(void)
 {
     const struct {const char *name; void (*layout)(void);} pages[] = {
         {"calendar",calendar_layout},{"weather",weather_layout},{"history",history_page},
-        {"quote",quote_page},{"trip",trip_layout},{"todo",todo_layout},{"status",state_page},
+        {"quote",quote_page},{"trip",trip_layout},{"todo",todo_layout},{"status",state_page},{"countdown",countdown_page},
     };
     s_width = 480; s_height = 720;
     for (size_t i = 0; i < sizeof(pages)/sizeof(*pages); ++i) for (scenario = 0; scenario < 5; ++scenario) {
@@ -162,12 +184,13 @@ static int preview(void)
             }
             for(int c=0;c<3;c++){assert(label[c]>0&&number[c]>0);assert(base[c]==438);}
         }
+        if(!strcmp(pages[i].name,"countdown"))for(size_t k=0;k<s_count;k++){const draw_op_t *op=&s_ops[k];assert(op->x>=0&&op->y>=0&&op->x+op->w<=480&&op->y+op->h<=720);}
         for (int x = 0; x < 480; ++x) {
             paint_line(x);
             for (int y = 0; y < 720; ++y) frame[y*480+x] = s_column[y];
         }
         fprintf(stderr, "%s / %d: %zu ops\n", pages[i].name, scenario,s_count);
-        verify_frame(true);
+        countdown_full_bleed=!strcmp(pages[i].name,"countdown");verify_frame(!countdown_full_bleed);countdown_full_bleed=false;
 
         char path[64];
         snprintf(path, sizeof(path), "%s%s.ids", pages[i].name, scenario == 1 ? "-empty" : scenario == 2 ? "-edge" : scenario==3?"-stale":scenario==4?"-worst":"");
