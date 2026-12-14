@@ -617,7 +617,7 @@
 
   // Proposed six-ink reflectance estimates, user-supplied initial values. Not measured on this unit.
   // BEGIN GENERATED DISPLAY THEME
-  const COUNTDOWN_THEME=Object.freeze({"inkIds":[0,1,2,3,5,6],"defaultPhotoColors":["#232328","#c8c8be","#d7b900","#a5231e","#1e3c96","#236441"],"categories":[{"id":0,"name":"周末","ink":6,"lead":5,"rank":3},{"id":1,"name":"生日 / 纪念日","ink":2,"lead":30,"rank":1},{"id":2,"name":"法定假期","ink":3,"lead":30,"rank":0},{"id":3,"name":"发薪日 / 账单日","ink":5,"lead":7,"rank":2},{"id":4,"name":"自定义倒数日","ink":0,"lead":14,"rank":4}],"geometry":{"header":96,"listTop":100,"listHeight":564,"baseRow":94,"left":28,"right":452,"nameX":46,"nameY":21,"valueY":23,"dateY":53,"barY":70,"barHeight":16,"categoryWidth":10,"categoryHeight":48,"footerY":692,"titleFont":36,"nameFont":32,"smallFont":22,"valueFont":48,"unitFont":24}});
+  const COUNTDOWN_THEME=Object.freeze({"inkIds":[0,1,2,3,5,6],"defaultPhotoColors":["#232328","#c8c8be","#d7b900","#a5231e","#1e3c96","#236441"],"categories":[{"id":0,"name":"周末","ink":6,"lead":5,"rank":3},{"id":1,"name":"生日 / 纪念日","ink":2,"lead":30,"rank":1},{"id":2,"name":"法定假期","ink":3,"lead":30,"rank":0},{"id":3,"name":"发薪日 / 账单日","ink":5,"lead":7,"rank":2},{"id":4,"name":"自定义倒数日","ink":0,"lead":14,"rank":4}],"geometry":{"header":84,"listTop":84,"listHeight":636,"baseRow":106,"left":20,"right":460,"nameX":44,"nameY":25,"valueY":28,"dateY":59,"barY":78,"barHeight":14,"categoryWidth":10,"categoryHeight":64,"footerY":692,"titleFont":32,"nameFont":30,"smallFont":18,"valueFont":48,"unitFont":22}});
   const DEFAULT_PHOTO_COLORS=Object.freeze(COUNTDOWN_THEME.defaultPhotoColors);
   // END GENERATED DISPLAY THEME
   const DAILY_MODES=Object.freeze({standard:{gamma:.89,saturation:1.15,sharpness:.45,diffusion:.8,tone:.86,wL:1,wC:1.4,protect:.6,old:false},art:{gamma:.86,saturation:1.30,sharpness:.4,diffusion:.5,tone:.88,wL:.9,wC:1.75,protect:.8,old:false},text:{gamma:1,saturation:1,sharpness:0,diffusion:0,tone:.8,wL:1,wC:1.5,protect:0,old:false}});
@@ -726,7 +726,7 @@
     if (typeof window !== 'undefined' && typeof Worker !== 'undefined') {
       try {
         return await new Promise((resolve, reject) => {
-          const worker = new Worker('/eink_worker.js?v=202612143');
+          const worker = new Worker('/eink_worker.js?v=202612144');
           const finish = (fn, value) => { worker.terminate(); fn(value); };
           worker.onerror = event => { event.preventDefault(); finish(reject, new Error('Worker 无法处理图片')); };
           worker.onmessage = ({data}) => {

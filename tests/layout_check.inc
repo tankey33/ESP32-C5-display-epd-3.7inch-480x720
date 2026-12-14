@@ -81,12 +81,13 @@ unsigned page_countdown_rows(const struct tm *now,page_countdown_t rows[COUNTDOW
 {
     (void)now;*holidays=false;
     if(scenario==1)return 0;
-    static const char *names[]={"周末","元旦","春节","清明节","劳动节","端午节"};
-    static const char *dates[]={"2026-12-19","2027-01-01","2027-02-05","2027-04-03","2027-05-01","2027-06-09"};
-    static const int days[]={5,18,53,110,138,177};
+    static const char *names[]={"周末","项目纪念日","元旦","生日","春节","清明节"};
+    static const char *dates[]={"2026-12-19","2026-12-23","2027-01-01","2027-01-05","2027-02-05","2027-04-03"};
+    static const int days[]={5,9,18,22,53,110};
+    static const int kinds[]={0,1,2,1,2,2}, duration[]={0,0,3,0,9,3};
     const unsigned n=scenario==3?2:6;
     for(unsigned i=0;i<n;i++){
-        rows[i]=(page_countdown_t){.days=days[i],.progress=i==1?40:0,.kind=i==0?0:2};
+        rows[i]=(page_countdown_t){.days=days[i],.lead=i==0?5:30,.progress=i==0||days[i]>30?0:(30-days[i])*100/30,.kind=kinds[i],.milestone=i==1?4:i==3?26:0,.age=i==3,.holiday_days=duration[i],.highlight=true,.grouped=scenario==4};
         if(scenario==3){rows[i].days=(int)i;rows[i].progress=i==0?100:85;rows[i].kind=i==0?1:3;}
         if(scenario==4&&i==5){rows[i].days=26680;rows[i].kind=4;}
         strcpy(rows[i].name,scenario==2||scenario==4?"非常长的自定义纪念日名称用于排版":scenario==3?(i==0?"生日":"发薪日"):names[i]);

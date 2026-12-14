@@ -323,7 +323,9 @@ static esp_err_t page_write_result(httpd_req_t *req, esp_err_t err)
 
 static esp_err_t countdown_handler(httpd_req_t *req)
 {
-    char *body=malloc(COUNTDOWN_BYTES);
+    char query[32];
+    const bool calendar=req->method==HTTP_GET&&httpd_req_get_url_query_str(req,query,sizeof(query))==ESP_OK&&strcmp(query,"calendar=1")==0;
+    char *body=malloc(calendar?COUNTDOWN_CALENDAR_BYTES:COUNTDOWN_BYTES);
     if(!body)return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"no memory");
     esp_err_t result;
     if(req->method==HTTP_POST){
@@ -331,9 +333,8 @@ static esp_err_t countdown_handler(httpd_req_t *req)
         if(err==ESP_OK)app_display_countdown_data_changed();
         result=page_write_result(req,err);
     }else{
-        char query[32];struct tm now;
-        bool calendar=httpd_req_get_url_query_str(req,query,sizeof(query))==ESP_OK&&strcmp(query,"calendar=1")==0;
-        esp_err_t err=calendar?(dashboard_local_time(&now)?page_countdown_calendar(&now,body,COUNTDOWN_BYTES):ESP_ERR_INVALID_STATE):page_countdown_get(body,COUNTDOWN_BYTES);
+        struct tm now;
+        esp_err_t err=calendar?(dashboard_local_time(&now)?page_countdown_calendar(&now,body,COUNTDOWN_CALENDAR_BYTES):ESP_ERR_INVALID_STATE):page_countdown_get(body,COUNTDOWN_BYTES);
         result=err==ESP_OK?send_json(req,body):page_write_result(req,err);
     }
     free(body);return result;
@@ -737,7 +738,9 @@ static esp_err_t sync_handler(httpd_req_t *req)
         const cJSON *start = cJSON_GetObjectItemCaseSensitive(json, "start");
         const cJSON *end = cJSON_GetObjectItemCaseSensitive(json, "end");
         esp_err_t err = ESP_ERR_INVALID_ARG;
-        if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "now"))) {
+        if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "holidays"))) {
+            net_sync_request(NET_SYNC_HOLIDAYS | NET_SYNC_MANUAL);err=ESP_OK;
+        } else if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "now"))) {
             net_sync_request(NET_SYNC_ALL | NET_SYNC_MANUAL);
             err = ESP_OK;
         } else if (cJSON_IsNumber(start) && cJSON_IsNumber(end) &&

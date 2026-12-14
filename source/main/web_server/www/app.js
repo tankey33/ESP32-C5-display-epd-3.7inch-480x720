@@ -176,7 +176,7 @@
           const a=document.createElement('a');a.href=url;a.download='HueLeaf-photo-trace-'+Date.now()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
         };
         const exportCalibration = () => {
-          const data={schema_version:1,firmware:'v2026.12.14.3',panel:'EPD037A02 480x720',waveform:'OTP; explicit-init experiment',
+          const data={schema_version:1,firmware:'v2026.12.14.4',panel:'EPD037A02 480x720',waveform:'OTP; explicit-init experiment',
             layout:'physical portrait 480x720, card0 2x3, card1 8x8, card2 6x6',ink_ids:[0,1,2,3,5,6],
             expected_fnv:{card0:'a7f58545',card1:'04b44635',card2:'c2a99245'},ramp_pairs:[[0,1],[0,2],[2,1],[3,1],[5,1],[6,1],[2,3],[5,6]],ramp_second_ink_counts:[0,2,5,7,9,11,14,16],palette:[...inkColors.value],
             photo_engine:inkEngine.value,mix_profile:measuredPaletteActive.value?'camera-2026.12.02':'linear-custom',photo_settings:inkOptions(),samples,white_reference_linear:whiteCard,measurements:calibrationTrace.value,created:new Date().toISOString()};
@@ -784,7 +784,7 @@
               }
             }
             phase.value = 'refresh';
-            photoTrace.value={schema_version:1,firmware:'v2026.12.14.3',created:new Date().toISOString(),
+            photoTrace.value={schema_version:1,firmware:'v2026.12.14.4',created:new Date().toISOString(),
               mode:tab.value,engine:inkEngine.value,style:renderStyle.value,settings:inkOptions(),quality,gray:quant.value==='gray',
               rotation:panelRotation.value,rotation_epoch:frame.rotationEpoch,dimensions:[PANEL_W,PANEL_H],
               refresh_policy_requested:refreshPolicy.value,format:frame.format,bytes:frame.body.length,expected_fnv:frame.checksum,
@@ -1483,7 +1483,7 @@
           Object.assign(tripDraft.value, {city:place.name, latitude:place.latitude, longitude:place.longitude});
           tripPlaces.value = [];
         };
-        const cdDefaults={holidays:true,weekend:true,salary:true,maxRows:6,fixed:false,fixedLead:14,holidayLead:30,weekendLead:5,holidayAlways:false,weekendAlways:false};
+        const cdDefaults={holidays:true,weekend:true,salary:true,maxRows:6,fixed:false,fixedLead:14,holidayLead:30,weekendLead:5,holidayAlways:false,weekendAlways:false,highlight:true,grouped:false,holidayUrls:["https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/{YEAR}.json","https://cdn.jsdelivr.net/gh/NateScarlet/holiday-cn@master/{YEAR}.json"]};
         const countdown=ref({...cdDefaults,items:[]});
         const countdownLoaded=ref(false),countdownBusy=ref(false),countdownMessage=ref('');
         const cdGeometry=Pipeline.COUNTDOWN_THEME.geometry,cdGroups=[1,3,2,0,4].map(id=>Pipeline.COUNTDOWN_THEME.categories[id]);
@@ -1497,16 +1497,16 @@
         const countdownDraft=ref(newCountdownDraft());
         const countdownMaxLead=mode=>mode===2?31:mode===1?366:3660;
         const countdownModeChanged=item=>{item.lead=Math.min(countdownMaxLead(item.mode),cdDefaultLead(item.category??(item.mode===2?3:item.mode===1?1:4)));if(item.mode===2){const d=Number(String(item.date||'').slice(8,10));if(d>=1&&d<=31)item.day=d;}};
-        const normalizeCountdown=item=>({...item,category:item.category??(item.mode===1?1:item.mode===2?3:4),enabled:item.enabled!==false,pinned:!!item.pinned,always:!!item.always,day:item.day??(Number(String(item.date||'').slice(8,10))||15),lead:item.lead??(item.mode===1?30:item.mode===2?7:item.window??14)});
+        const normalizeCountdown=item=>({...item,category:item.category??(item.mode===1?1:item.mode===2?3:4),enabled:item.enabled!==false,pinned:!!item.pinned,always:!!item.always,milestoneType:item.milestoneType??0,day:item.day??(Number(String(item.date||'').slice(8,10))||15),lead:item.lead??(item.mode===1?30:item.mode===2?7:item.window??14)});
         const validCountdown=item=>{
           if(typeof item.name!=='string'||!item.name.trim()||new TextEncoder().encode(item.name.trim()).length>48||/[\r\n\t]/.test(item.name)||![0,1,2].includes(item.mode)||!Number.isInteger(item.lead)||item.lead<0||item.lead>countdownMaxLead(item.mode))return false;
           if(item.mode===2)return Number.isInteger(item.day)&&item.day>=1&&item.day<=31;
           const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(item.date||'');if(!m)return false;
           const y=+m[1],month=+m[2],day=+m[3];return y>=(item.mode===1?1900:2025)&&y<=2099&&month>=1&&month<=12&&day>=1&&day<=new Date(Date.UTC(y,month,0)).getUTCDate();
         };
-        const serializeCountdown=item=>({name:item.name.trim(),mode:item.mode,lead:item.lead,window:Math.max(1,item.lead),category:item.category??(item.mode===1?1:item.mode===2?3:4),enabled:item.enabled!==false,pinned:!!item.pinned,always:!!item.always,...(item.mode===2?{day:item.day,date:`2025-01-${String(item.day).padStart(2,'0')}`}:{date:item.date})});
+        const serializeCountdown=item=>({name:item.name.trim(),mode:item.mode,lead:item.lead,window:Math.max(1,item.lead),category:item.category??(item.mode===1?1:item.mode===2?3:4),enabled:item.enabled!==false,pinned:!!item.pinned,always:!!item.always,...(item.milestoneType?{milestoneType:item.milestoneType}:{}),...(item.mode===2?{day:item.day,date:`2025-01-${String(item.day).padStart(2,'0')}`}:{date:item.date})});
         const cdISO=d=>d.toISOString().slice(0,10),cdDate=s=>new Date(s+'T00:00:00Z');
-        const cdToday=()=>cdCalendar.value.today||new Date(Date.now()+8*3600000).toISOString().slice(0,10);
+        const cdToday=()=>cdCalendar.value.today||'';
         const cdWeek=s=>s&&!isNaN(cdDate(s))?'周'+'日一二三四五六'[cdDate(s).getUTCDay()]:'';
         const cdNext=(item,today=cdToday())=>{
           if(!validCountdown(item))return null;const t=cdDate(today);if(isNaN(t))return null;
@@ -1515,22 +1515,30 @@
           if(item.mode===1){target=clamped(t.getUTCFullYear(),anchor.getUTCMonth(),anchor.getUTCDate());if(target<t)target=clamped(t.getUTCFullYear()+1,anchor.getUTCMonth(),anchor.getUTCDate());}
           if(item.mode===2){target=clamped(t.getUTCFullYear(),t.getUTCMonth(),item.day);if(target<t){const next=new Date(Date.UTC(t.getUTCFullYear(),t.getUTCMonth()+1,1));target=clamped(next.getUTCFullYear(),next.getUTCMonth(),item.day);}}
           if(target<t||target.getUTCFullYear()>2099)return null;const days=Math.round((target-t)/86400000),lead=countdown.value.fixed?countdown.value.fixedLead:item.lead;
-          return {name:item.name,date:cdISO(target),days,kind:item.category,eligible:!(lead===0&&days>0&&!item.pinned&&!item.always),progress:days===0?100:lead>days?Math.floor(100*(lead-days)/lead):0,priority:days===0?0:item.pinned?1:days===1||days<=lead||item.always?2:4};
+          return {name:item.name,date:cdISO(target),days,lead,milestone:item.mode===1&&item.category===1?target.getUTCFullYear()-anchor.getUTCFullYear():0,age:item.milestoneType===1||(!item.milestoneType&&item.name.includes("生日")),kind:item.category,eligible:!(lead===0&&days>0&&!item.pinned&&!item.always),progress:days===0?100:lead>days?Math.floor(100*(lead-days)/lead):0,priority:days===0?0:item.pinned?1:days===1||days<=lead||item.always?2:4};
         };
         const cdRank=k=>Pipeline.COUNTDOWN_THEME.categories[k].rank,cdOrder=(a,b)=>a.days-b.days||cdRank(a.kind)-cdRank(b.kind);
         const cdAutomatic=computed(()=>{const today=cdToday(),t=cdDate(today),out=[];if(isNaN(t))return out;
-          const add=(name,date,kind)=>{const days=Math.round((cdDate(date)-t)/86400000);if(days<0)return;const lead=countdown.value.fixed?countdown.value.fixedLead:kind===0?countdown.value.weekendLead:countdown.value.holidayLead,always=kind===0?countdown.value.weekendAlways:countdown.value.holidayAlways;out.push({name,date,kind,days,priority:days===0?0:days<=lead||days===1||always?2:3,progress:days===0?100:lead>days?Math.floor(100*(lead-days)/lead):0});};
+          const add=(name,date,kind,h={})=>{const days=Math.round((cdDate(date)-t)/86400000);if(days<0)return;const lead=countdown.value.fixed?countdown.value.fixedLead:kind===0?countdown.value.weekendLead:countdown.value.holidayLead,always=kind===0?countdown.value.weekendAlways:countdown.value.holidayAlways;out.push({name,date,kind,days,lead,duration:h.duration||0,estimated:!!h.estimated,priority:days===0?0:days<=lead||days===1||always?2:3,progress:days===0?100:lead>days?Math.floor(100*(lead-days)/lead):0});};
           if(countdown.value.weekend){const dt=new Date(t);dt.setUTCDate(t.getUTCDate()+(t.getUTCDay()===0?0:6-t.getUTCDay()));add('周末',cdISO(dt),0);}
-          if(countdown.value.holidays)for(const h of cdCalendar.value.holidays)add(h.name,h.date,2);return out.sort(cdOrder);
+          if(countdown.value.holidays){const seen=new Set();for(const h of [...cdCalendar.value.holidays].sort((a,b)=>a.date.localeCompare(b.date))){if(h.date>=today){const names=h.name.split("、");if(names.some(n=>!seen.has(n))){names.forEach(n=>seen.add(n));add(h.name,h.date,2,h);}}}}return out.sort(cdOrder);
         });
         const cdCandidates=computed(()=>[...countdown.value.items.filter(i=>i.enabled&&(i.category!==3||countdown.value.salary)).map(i=>cdNext(i)).filter(r=>r?.eligible),...cdAutomatic.value]);
-        const cdRows=computed(()=>[...cdCandidates.value].sort((a,b)=>a.priority-b.priority||cdOrder(a,b)).slice(0,countdown.value.maxRows).sort(cdOrder));
-        const cdPitch=()=>Math.floor(cdGeometry.listHeight/Math.max(1,cdRows.value.length));
-        const cdRowY=i=>cdGeometry.listTop+i*cdPitch()+Math.floor((cdPitch()-cdGeometry.baseRow)/2);
+        const cdGrouped=()=>countdown.value.grouped&&cdCandidates.value.length>countdown.value.maxRows;
+        const cdNear=r=>r.days<=1||r.days<=r.lead;
+        const cdRows=computed(()=>[...cdCandidates.value].sort((a,b)=>a.priority-b.priority||cdOrder(a,b)).slice(0,countdown.value.maxRows).sort((a,b)=>(cdGrouped()?Number(cdNear(b))-Number(cdNear(a)):0)||cdOrder(a,b)));
+        const cdHeading=i=>cdGrouped()&&(i===0||cdNear(cdRows.value[i])!==cdNear(cdRows.value[i-1]));
+        const cdPitch=()=>Math.floor((cdGeometry.listHeight-22*cdRows.value.filter((_,i)=>cdHeading(i)).length)/Math.max(1,cdRows.value.length));
+        const cdOffset=()=>Math.max(0,Math.floor((cdPitch()-cdGeometry.baseRow)/2));
+        const cdRowY=i=>cdGeometry.listTop+i*cdPitch()+22*cdRows.value.slice(0,i+1).filter((_,j)=>cdHeading(j)).length+cdOffset();
         const cdName=r=>{const max=r.days<=1?9:Math.floor((cdGeometry.right-cdGeometry.unitFont-24-String(r.days).length*29-cdGeometry.nameX)/cdGeometry.nameFont);return Array.from(r.name).length>max?Array.from(r.name).slice(0,Math.max(1,max-1)).join('')+'…':r.name;};
-        const cdUrgency=r=>cdColor(r.days===0?1:r.days<=3?3:r.days<=14?(r.kind===0?6:5):r.kind===0?6:r.kind===3?5:0);
+        const cdUrgency=r=>cdColor(r.days===0&&countdown.value.highlight?1:r.days<=3?3:r.days<=14?(r.kind===0?6:5):r.kind===0?6:r.kind===3?5:0);
         const cdDays=r=>r.days===0?'今天':r.days===1?'明天':r.days+'天';
-        const cdApprox=r=>r.days>=60?'约'+Math.floor((r.days+15)/30)+'个月':r.days>=14?'约'+Math.floor((r.days+3)/7)+'周':'';
+        const cdDateLabel=(date,full=false)=>{const d=cdDate(date);if(isNaN(d))return '时间未同步';return ((full||date.slice(0,4)!==cdToday().slice(0,4))?d.getUTCFullYear()+'年':'')+(d.getUTCMonth()+1)+'月'+d.getUTCDate()+'日 '+cdWeek(date);};
+        const cdDetail=r=>cdDateLabel(r.date)+(r.estimated?' · 预估':r.duration?' · 放假 '+r.duration+' 天':r.milestone>0?' · '+(r.age?r.milestone+' 岁':(r.name.includes('结婚')?'结婚 ':'')+r.milestone+' 周年'):'');
+        const cdHigh=r=>r.days===0&&countdown.value.highlight;
+        const cdResetUrls=()=>{countdown.value.holidayUrls=[...cdDefaults.holidayUrls];};
+        const cdStatusText=n=>({0:'尚未校验',1:'已验证',2:'未发布','-1':'网络 / TLS 失败','-2':'HTTP 错误','-3':'数据校验失败','-4':'存储 / 内存不足','-5':'证书校验失败','-6':'连接超时'}[n]||'—');
         const cdSummary=i=>`${i.mode===2?'每月 '+i.day+'号':i.mode===1?'每年 '+String(i.date).slice(5):i.date||'未设日期'} · ${i.always?'始终显示':'提前 '+i.lead+' 天'}${i.pinned?' · 置顶':''}`;
         const cdFiltered=k=>countdown.value.items.map((item,i)=>({item,i})).filter(({item})=>item.category===k&&item.name.toLowerCase().includes(cdSearch.value.toLowerCase()));
         const cdMove=(i,d)=>{const a=countdown.value.items,k=a[i].category;let j=i+d;while(j>=0&&j<a.length&&a[j].category!==k)j+=d;if(j>=0&&j<a.length){[a[i],a[j]]=[a[j],a[i]];cdEditing.value=-1;}};
@@ -1539,7 +1547,7 @@
         const cdAddTemplate=()=>{if(countdown.value.items.length>=12)return;const [name,category,mode,lead]=cdTemplates[cdTemplate.value];countdown.value.items.push({...newCountdownDraft(),name,category,mode,lead,date:cdToday()});cdSearch.value='';cdEditing.value=countdown.value.items.length-1;};
         const loadCountdown=async()=>{
           countdownBusy.value=true;
-          try{const cfg=await fetchJson('/api/countdown',{cache:'no-store'},5000);countdown.value={...cdDefaults,...cfg,items:cfg.items.map(normalizeCountdown)};countdownLoaded.value=true;cdEditing.value=-1;countdownMessage.value='';try{cdCalendar.value=await fetchJson('/api/countdown?calendar=1',{cache:'no-store'},5000);}catch(e){countdownMessage.value='设备日期或假期预览未取得，暂按本地日期显示自定义项。';}}
+          try{const cfg=await fetchJson('/api/countdown',{cache:'no-store'},5000);countdown.value={...cdDefaults,...cfg,items:cfg.items.map(normalizeCountdown)};countdownLoaded.value=true;cdEditing.value=-1;countdownMessage.value='';try{cdCalendar.value=await fetchJson('/api/countdown?calendar=1',{cache:'no-store'},5000);}catch(e){countdownMessage.value='设备日期或假期预览未取得，请先校时，预览不计算天数。';}}
           catch(e){countdownLoaded.value=false;countdownMessage.value='读取失败：'+e.message;}
           finally{countdownBusy.value=false;}
         };
@@ -1547,6 +1555,7 @@
         const saveCountdown=async()=>{
           if(countdownBusy.value||!countdownLoaded.value)return;
           if(![['maxRows',1,6],['fixedLead',0,366],['holidayLead',0,366],['weekendLead',0,31]].every(([k,a,b])=>Number.isInteger(countdown.value[k])&&countdown.value[k]>=a&&countdown.value[k]<=b)){countdownMessage.value='显示规则数值超出范围。';return;}
+          if(!Array.isArray(countdown.value.holidayUrls)||countdown.value.holidayUrls.length<1||countdown.value.holidayUrls.length>3||!countdown.value.holidayUrls.every(u=>typeof u==='string'&&u.length<=192&&/^https:\/\/[^\s/@]+\/[^\s]*\{YEAR\}[^\s]*$/.test(u)&&!/["\\]/.test(u))){countdownMessage.value='假期数据源须为 HTTPS，并包含 {YEAR} 占位符。';return;}
           if(!countdown.value.items.every(validCountdown)){countdownMessage.value='请检查标红事项的名称、日期和提醒窗口。';return;}
           countdownBusy.value=true;
           try{const cfg={...countdown.value,items:countdown.value.items.map(serializeCountdown)};await fetchJson('/api/countdown',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)},5000);countdownMessage.value='已保存；当前看板将自动刷新。';cdEditing.value=-1;}
@@ -1555,8 +1564,8 @@
         };
         let cdLastCalendarCheck=0;
         const refreshCdCalendar=async()=>{try{cdCalendar.value=await fetchJson('/api/countdown?calendar=1',{cache:'no-store'},5000);}catch(e){countdownMessage.value='未能读取设备日期或假期预览';}};
-        const cdSync=async()=>{await syncNow();await refreshCdCalendar();};
-        watch(()=>syncStatus.value.holidays,(value,old)=>{if(tab.value==='countdown'&&countdownLoaded.value&&value!==old)void refreshCdCalendar();});
+        const cdSync=async()=>{await postSync({holidays:true},"假期同步请求已提交");await refreshCdCalendar();};
+        watch(()=>[syncStatus.value.holidays,Boolean(syncStatus.value.busy&&(syncStatus.value.tasks&128))],([value,busy],[old,wasBusy])=>{if(tab.value==='countdown'&&countdownLoaded.value&&(value!==old||(wasBusy&&!busy)))void refreshCdCalendar();});
         const historyItems = ref([]);
         const historyBusy = ref(false);
         const historyProviderId = ref('');
@@ -1908,7 +1917,7 @@
  }
             if (info.charge && !chargeBusy.value) applyChargeInfo(info);
             if (tab.value === 'wifi'||tab.value === 'countdown') void loadSync();
-            if(tab.value==='countdown'&&countdownLoaded.value&&Date.now()-cdLastCalendarCheck>60000){cdLastCalendarCheck=Date.now();void refreshCdCalendar();}
+            if(tab.value==='countdown'&&countdownLoaded.value&&Date.now()-cdLastCalendarCheck>15000){cdLastCalendarCheck=Date.now();void refreshCdCalendar();}
           } catch (_) {
             deviceOnline.value = false;
           } finally {
@@ -2019,7 +2028,7 @@
           todoItems, todoZoom, todoPreview, todoLoaded, todoBusy, todoStatus, addTodo, loadTodo, saveTodo,
           trips, tripsLoaded, tripBusy, tripStatus, tripEditing, tripDraft, tripPlaces, newTrip, editTrip,
           loadTrips, saveTrip, removeTrip, selectTrip, findTripCity, chooseTripCity, resetTripCity, historyItems, historyBusy, historyStatus, loadHistory, historyProviderId, historyProviderKey, saveHistoryProvider,
-          countdown,countdownLoaded,countdownBusy,countdownMessage,countdownDraft,countdownMaxLead,countdownModeChanged,loadCountdown,addCountdown,saveCountdown,cdGroups,cdGeometry,cdPitch,cdRowY,cdName,cdTemplates,cdTemplate,cdSearch,cdEditing,cdColor,cdMono,cdGroupColor,cdToday,cdWeek,cdNext,cdAutomatic,cdRows,cdCandidates,cdUrgency,cdDays,cdApprox,cdSummary,cdFiltered,cdMove,cdCopy,cdDelete,cdAddTemplate,validCountdown,cdSync,
+          countdown,countdownLoaded,countdownBusy,countdownMessage,countdownDraft,countdownMaxLead,countdownModeChanged,loadCountdown,addCountdown,saveCountdown,cdGroups,cdGeometry,cdPitch,cdOffset,cdHeading,cdNear,cdRowY,cdName,cdTemplates,cdTemplate,cdSearch,cdEditing,cdColor,cdMono,cdGroupColor,cdToday,cdWeek,cdNext,cdAutomatic,cdRows,cdCandidates,cdUrgency,cdDays,cdDateLabel,cdDetail,cdHigh,cdCalendar,cdResetUrls,cdStatusText,cdSummary,cdFiltered,cdMove,cdCopy,cdDelete,cdAddTemplate,validCountdown,cdSync,
           shortcutMode, shortcutBusy, shortcutLoaded, shortcutStatus, saveShortcut,
           lunarYear, lunarBusy, lunarStatus, updateLunarYear,
           quoteDraft, quoteEntries, quotesLoaded, quoteBusy, quoteStatus, loadQuotes, addQuote,

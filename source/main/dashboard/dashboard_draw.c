@@ -19,7 +19,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-typedef enum { RECT, CIRCLE, NATIVE_GLYPH, BITMAP, DASH } shape_t;
+typedef enum { RECT, CIRCLE, NATIVE_GLYPH, BITMAP, DASH, CD_DASH_BOX } shape_t;
 typedef struct {
     shape_t shape;
     int x, y, w, h, scale;
@@ -869,6 +869,7 @@ static bool ink(const draw_op_t *op, int dx, int dy)
 {
     switch (op->shape) {
     case DASH: return dx % 14 < 8;
+    case CD_DASH_BOX: return ((dy<2||dy>=op->h-2)&&dx%9<5)||((dx<2||dx>=op->w-2)&&dy%9<5);
     case CIRCLE: {
         const int x = dx - op->scale, y = dy - op->scale;
         return x * x + y * y <= op->scale * op->scale;
@@ -934,37 +935,56 @@ static void countdown_layout(void)
     struct tm now;
     const bool valid=dashboard_local_time(&now);
     rect(0,0,480,CD_HEADER,INK_STRUCTURE);
-    aligned(CD_LEFT,31,"倒计时看板",CD_FONT_TITLE_STYLE,s_mono?INK_PAPER:INK_SUN,ALIGN_LEFT,false);
-    if(!valid){aligned(CD_LEFT,70,"等待时间同步",CD_FONT_SMALL_STYLE,INK_PAPER,ALIGN_LEFT,false);return;}
-    char date[32];strftime(date,sizeof(date),"%Y-%m-%d",&now);
-    size_t used=strlen(date);snprintf(date+used,sizeof(date)-used," %s",weekdays[now.tm_wday]);
-    aligned(CD_LEFT,70,date,CD_FONT_SMALL_STYLE,INK_PAPER,ALIGN_LEFT,false);
+    aligned(CD_LEFT,25,"倒计时看板",CD_FONT_TITLE_STYLE,s_mono?INK_PAPER:INK_SUN,ALIGN_LEFT,false);
+    if(!valid){aligned(CD_LEFT,63,"时间未同步",CD_FONT_SMALL_STYLE,INK_PAPER,ALIGN_LEFT,false);return;}
+    char date[80];snprintf(date,sizeof(date),"%d年%d月%d日 %s",now.tm_year+1900,now.tm_mon+1,now.tm_mday,weekdays[(unsigned)now.tm_wday%7]);
+    aligned(CD_LEFT,63,date,CD_FONT_SMALL_STYLE,INK_PAPER,ALIGN_LEFT,false);
     page_countdown_t rows[COUNTDOWN_MAX_ROWS];bool holiday_pending=false;
     unsigned n=page_countdown_rows(&now,rows,&holiday_pending);
+    char count[24];snprintf(count,sizeof(count),"共 %u 项",n);
+    aligned(CD_RIGHT,63,count,CD_FONT_SMALL_STYLE,INK_PAPER,ALIGN_RIGHT,false);
     if(!n){empty_state("暂无倒计时",holiday_pending?"假期待更新":"请添加事项");return;}
-    const int pitch=CD_LIST_HEIGHT/(int)n,bar_width=CD_RIGHT-CD_LEFT;
+    const bool grouped=rows[0].grouped;
+    unsigned headings=grouped?1:0;
+    if(grouped)for(unsigned i=1;i<n;i++)if((rows[i-1].days<=1||rows[i-1].days<=rows[i-1].lead)!=(rows[i].days<=1||rows[i].days<=rows[i].lead))headings++;
+    const int pitch=(CD_LIST_HEIGHT-22*(int)headings)/(int)n,bar_width=CD_RIGHT-CD_NAME_X;
+    const int base=pitch<CD_BASE_ROW?pitch:CD_BASE_ROW;
+    int cursor=CD_LIST_TOP;
     for(unsigned i=0;i<n;i++){
-        const page_countdown_t *r=&rows[i];const int top=CD_LIST_TOP+(int)i*pitch, y=top+(pitch-CD_BASE_ROW)/2;
+        const page_countdown_t *r=&rows[i];
+        const bool near=r->days<=1||r->days<=r->lead;
+        if(grouped&&(!i||near!=(rows[i-1].days<=1||rows[i-1].days<=rows[i-1].lead))){
+            aligned(CD_NAME_X,cursor+11,near?"近期":"之后",CD_FONT_SMALL_STYLE,INK_TEXT,ALIGN_LEFT,false);cursor+=22;
+        }
+        const int top=cursor,y=top+(pitch-base)/2;cursor+=pitch;
         const uint8_t category=cd_theme_ink(r->kind);
-        const bool today=r->days==0;const uint8_t fg=today?INK_PAPER:INK_TEXT;
-        const uint8_t urgency=today?INK_PAPER:r->days<=3?INK_ALERT:r->days<=14?(r->kind==0?INK_POSITIVE:INK_STRUCTURE):(r->kind==0?INK_POSITIVE:r->kind==3?INK_STRUCTURE:INK_TEXT);
-        if(today)rect(20,top,440,pitch-2,INK_ALERT);
-        rect(CD_LEFT,y+8,CD_CATEGORY_WIDTH,CD_CATEGORY_HEIGHT,category==INK_ALERT&&today?INK_PAPER:category);
+        const bool today=r->days==0,high=today&&r->highlight;const uint8_t fg=high?INK_PAPER:INK_TEXT;
+        const uint8_t urgency=high?INK_PAPER:r->days<=3?INK_ALERT:r->days<=14?(r->kind==0?INK_POSITIVE:INK_STRUCTURE):(r->kind==0?INK_POSITIVE:r->kind==3?INK_STRUCTURE:INK_TEXT);
+        if(high)rect(0,top,480,pitch,INK_TEXT);
+        if(i)rect(CD_LEFT,top,CD_RIGHT-CD_LEFT,1,INK_TEXT);
+        rect(CD_LEFT,y+8,CD_CATEGORY_WIDTH,CD_CATEGORY_HEIGHT,high?INK_PAPER:INK_TEXT);
+        rect(CD_LEFT+2,y+10,CD_CATEGORY_WIDTH-4,CD_CATEGORY_HEIGHT-4,category);
         char number[16];snprintf(number,sizeof(number),"%d",r->days);
         const int number_width=(int)strlen(number)*29;
         const int name_width=r->days<=1?300:CD_RIGHT-CD_UNIT_FONT-12-number_width-CD_NAME_X-12;
         cd_name_text(y+CD_NAME_Y,r->name,name_width,fg);
         if(r->days<=1)aligned(CD_RIGHT,y+CD_VALUE_Y,today?"今天":"明天",CD_FONT_NAME_STYLE,urgency,ALIGN_RIGHT,false);
-        else {aligned(CD_RIGHT,y+CD_VALUE_Y,"天",CD_FONT_UNIT_STYLE,urgency,ALIGN_RIGHT,false);aligned(CD_RIGHT-CD_UNIT_FONT-5,y+CD_VALUE_Y,number,CD_FONT_VALUE_STYLE,urgency,ALIGN_RIGHT,false);}
-        aligned(CD_NAME_X,y+CD_DATE_Y,r->date,CD_FONT_SMALL_STYLE,fg,ALIGN_LEFT,false);
-        if(r->days>=14){char approx[32];if(r->days>=60)snprintf(approx,sizeof(approx),"约%d个月",(r->days+15)/30);else snprintf(approx,sizeof(approx),"约%d周",(r->days+3)/7);aligned(CD_RIGHT,y+CD_DATE_Y,approx,CD_FONT_SMALL_STYLE,fg,ALIGN_RIGHT,false);}
-        rect(CD_LEFT,y+CD_BAR_Y,bar_width,CD_BAR_HEIGHT,today?INK_PAPER:INK_TEXT);
-        rect(CD_LEFT+2,y+CD_BAR_Y+2,bar_width-4,CD_BAR_HEIGHT-4,today?INK_ALERT:INK_PAPER);
-        const int width=(bar_width-4)*r->progress/100;
-        if(width>0)rect(CD_LEFT+2,y+CD_BAR_Y+2,width,CD_BAR_HEIGHT-4,today?INK_PAPER:urgency);
+        else {aligned(CD_RIGHT,y+CD_VALUE_Y+9,"天",CD_FONT_UNIT_STYLE,urgency,ALIGN_RIGHT,false);aligned(CD_RIGHT-CD_UNIT_FONT-5,y+CD_VALUE_Y,number,CD_FONT_VALUE_STYLE,urgency,ALIGN_RIGHT,false);}
+        int yr=atoi(r->date),mo=atoi(r->date+5),day=atoi(r->date+8);
+        struct tm dt={.tm_year=yr-1900,.tm_mon=mo-1,.tm_mday=day,.tm_hour=12,.tm_isdst=-1};mktime(&dt);
+        if(yr!=now.tm_year+1900)snprintf(date,sizeof(date),"%d年%d月%d日 %s",yr,mo,day,weekdays[(unsigned)dt.tm_wday%7]);
+        else snprintf(date,sizeof(date),"%d月%d日 %s",mo,day,weekdays[(unsigned)dt.tm_wday%7]);
+        size_t used=strlen(date);
+        if(r->estimated)snprintf(date+used,sizeof(date)-used," · 预估");
+        else if(r->holiday_days>0)snprintf(date+used,sizeof(date)-used," · 放假 %d 天",r->holiday_days);
+        else if(r->milestone>0)snprintf(date+used,sizeof(date)-used,r->age?" · %d 岁":strstr(r->name,"结婚")?" · 结婚 %d 周年":" · %d 周年",r->milestone);
+        aligned(CD_NAME_X,y+CD_DATE_Y,date,CD_FONT_SMALL_STYLE,fg,ALIGN_LEFT,false);
+        if(r->days>r->lead){add((draw_op_t){.shape=CD_DASH_BOX,.x=CD_NAME_X,.y=y+CD_BAR_Y,.w=bar_width,.h=CD_BAR_HEIGHT,.color=fg});}
+        else {rect(CD_NAME_X,y+CD_BAR_Y,bar_width,CD_BAR_HEIGHT,fg);
+        rect(CD_NAME_X+2,y+CD_BAR_Y+2,bar_width-4,CD_BAR_HEIGHT-4,high?INK_TEXT:INK_PAPER);
+        int width=(bar_width-4)*r->progress/100;if(!width)width=8;
+        rect(CD_NAME_X+2,y+CD_BAR_Y+2,width,CD_BAR_HEIGHT-4,r->progress?urgency:category);}
     }
-    char footer_text[40];snprintf(footer_text,sizeof(footer_text),"按日期排序 · 共%u项",n);
-    aligned(CD_RIGHT,CD_FOOTER_Y,footer_text,1,INK_TEXT,ALIGN_RIGHT,false);
 }
 
 static uint8_t panel_pixel(int x, int y)

@@ -1,1 +1,1 @@
-v2026.12.14.3: Source only. Run Build-Firmware.bat to generate verified images. No binaries have been built in this environment.
+v2026.12.14.4: Source only. Run Build-Firmware.bat to generate verified images. No binaries have been built in this environment.

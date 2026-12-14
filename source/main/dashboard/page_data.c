@@ -1,6 +1,7 @@
 #include "page_data.h"
 #include "countdown_date.h"
 #include "countdown_theme.h"
+#include "holiday_schedule.h"
 #include "net_sync.h"
 #include "app_display.h"
 #include "tf_card.h"
@@ -17,6 +18,8 @@
 #include "freertos/task.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -454,11 +457,8 @@ static esp_http_client_handle_t open_url(const char *url)
     return client;
 }
 
-/* Countdown: independent SD config; holiday source only supplies official holiday dates. */
-static const char *const cd_holiday_names[]={"元旦","春节","清明节","劳动节","端午节","中秋节","国庆节"};
+/* Countdown configuration remains in COUNT.JSN. Full schedules use JYYYY.JSN. */
 static const char cd_default[]="{\"holidays\":true,\"weekend\":true,\"items\":[]}";
-static const char *const cd_seed_2026[]={"2026-01-01","2026-02-15","2026-04-04","2026-05-01","2026-06-19","2026-09-25","2026-10-01"};
-static const char *const cd_seed_2027[]={"2027-01-01","2027-02-05","2027-04-03","2027-05-01","2027-06-09","2027-09-15","2027-10-01"};
 static bool cd_integer(const cJSON *v,int lo,int hi) {return cJSON_IsNumber(v)&&v->valuedouble==v->valueint&&v->valueint>=lo&&v->valueint<=hi;}
 /* Legacy configs used window only for one-time progress; migrate at read time.
  * Monthly items may supply just day; legacy date anchors remain accepted. */
@@ -487,10 +487,12 @@ static bool cd_optional_bool(const cJSON *obj,const char *key){const cJSON *v=cJ
 static bool cd_valid_config(const cJSON *root) {
     const cJSON *items=cJSON_GetObjectItemCaseSensitive(root,"items");
     if(!cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(root,"holidays")) || !cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(root,"weekend")) || !cJSON_IsArray(items) || cJSON_GetArraySize(items)>COUNTDOWN_MAX_CUSTOM)return false;
-    if(!cd_optional_int(root,"weekendLead",0,31)||!cd_optional_int(root,"holidayLead",0,366)||!cd_optional_bool(root,"weekendAlways")||!cd_optional_bool(root,"holidayAlways")||!cd_optional_int(root,"maxRows",1,6)||!cd_optional_int(root,"fixedLead",0,366)||!cd_optional_bool(root,"fixed")||!cd_optional_bool(root,"salary"))return false;
+    if(!cd_optional_int(root,"weekendLead",0,31)||!cd_optional_int(root,"holidayLead",0,366)||!cd_optional_bool(root,"weekendAlways")||!cd_optional_bool(root,"holidayAlways")||!cd_optional_int(root,"maxRows",1,6)||!cd_optional_int(root,"fixedLead",0,366)||!cd_optional_bool(root,"fixed")||!cd_optional_bool(root,"salary")||!cd_optional_bool(root,"highlight")||!cd_optional_bool(root,"grouped"))return false;
+    const cJSON *urls=cJSON_GetObjectItemCaseSensitive(root,"holidayUrls");
+    if(urls){if(!cJSON_IsArray(urls)||cJSON_GetArraySize(urls)<1||cJSON_GetArraySize(urls)>3)return false;const cJSON *u; cJSON_ArrayForEach(u,urls)if(!cJSON_IsString(u)||!cd_holiday_template(u->valuestring))return false;}
     const cJSON *it;
     cJSON_ArrayForEach(it,items) {
-        if(!cd_optional_int(it,"category",1,4)||cd_int_default(it,"category",1,4,1)==2||!cd_optional_bool(it,"enabled")||!cd_optional_bool(it,"pinned")||!cd_optional_bool(it,"always"))return false;
+        if(!cd_optional_int(it,"milestoneType",0,2)||!cd_optional_int(it,"category",1,4)||cd_int_default(it,"category",1,4,1)==2||!cd_optional_bool(it,"enabled")||!cd_optional_bool(it,"pinned")||!cd_optional_bool(it,"always"))return false;
         const cJSON *name=cJSON_GetObjectItemCaseSensitive(it,"name");cd_date_t parsed;int mode,lead;
         if(!cJSON_IsString(name)||!name->valuestring[0]||strlen(name->valuestring)>48||strpbrk(name->valuestring,"\r\n\t")||!cd_item_schedule(it,&parsed,&mode,&lead))return false;
     } return true;
@@ -505,22 +507,46 @@ esp_err_t page_countdown_set(const char *body) {
     cJSON *root=cJSON_ParseWithOpts(body,NULL,true); bool ok=cd_valid_config(root);cJSON_Delete(root);
     return ok?page_sd_write("COUNT.JSN",body):ESP_ERR_INVALID_ARG;
 }
-static void cd_filename(int year,char out[16]) {snprintf(out,16,"H%04u.JSN",(unsigned)year);}
-static bool cd_decode_year(const char *body,int year,char dates[7][11]) {
-    cJSON *root=cJSON_ParseWithOpts(body,NULL,true); bool ok=cJSON_IsArray(root)&&cJSON_GetArraySize(root)==7;
-    for(int i=0;ok&&i<7;i++){const cJSON *v=cJSON_GetArrayItem(root,i);cd_date_t dt;ok=cJSON_IsString(v)&&cd_parse(v->valuestring,&dt)&&(dt.y==year||dt.y==year-1);if(ok)memcpy(dates[i],v->valuestring,11);}
+static void cd_filename(int year,char out[16]) {snprintf(out,16,"J%04u.JSN",(unsigned)year);}
+/* A compact cache retains names implicitly by stable group index. Validate all fields and fingerprint on read. */
+static bool cd_decode_year(const char *body,int year,cd_holiday_year_t *out){
+    if(!cd_json_shallow(body))return false;
+    cJSON *root=cJSON_ParseWithOpts(body,NULL,true);const cJSON *groups=cJSON_GetObjectItemCaseSensitive(root,"groups"),*src=cJSON_GetObjectItemCaseSensitive(root,"source"),*stamp=cJSON_GetObjectItemCaseSensitive(root,"fetched"),*hash=cJSON_GetObjectItemCaseSensitive(root,"hash");
+    memset(out,0,sizeof(*out));out->year=year;
+    bool ok=cd_integer(cJSON_GetObjectItemCaseSensitive(root,"year"),year,year)&&cd_integer(cJSON_GetObjectItemCaseSensitive(root,"version"),2,2)&&cJSON_IsArray(groups)&&cJSON_GetArraySize(groups)==7&&cJSON_IsString(src)&&cd_holiday_template(src->valuestring)&&cJSON_IsNumber(stamp)&&stamp->valuedouble>=0&&stamp->valuedouble<=4294967295.0&&cJSON_IsString(hash)&&strlen(hash->valuestring)==8;
+    if(ok){strcpy(out->source,src->valuestring);out->fetched=(uint32_t)stamp->valuedouble;}
+    int seen[210];unsigned used=0;
+    for(int k=0;ok&&k<7;k++){
+        const cJSON *v=cJSON_GetArrayItem(groups,k),*first=cJSON_GetArrayItem(v,0),*last=cJSON_GetArrayItem(v,1);cd_date_t f,l;
+        if(!cJSON_IsArray(v)||cJSON_GetArraySize(v)<2||cJSON_GetArraySize(v)>17||!cJSON_IsString(first)||!cJSON_IsString(last)||!cd_parse(first->valuestring,&f)||!cd_parse(last->valuestring,&l)||!cd_holiday_day_valid(f,year,k)||!cd_holiday_day_valid(l,year,k)){ok=false;break;}
+        cd_holiday_t *g=&out->groups[k];g->start=cd_serial(f);g->end=cd_serial(l);if(g->end<g->start||g->end-g->start>=15){ok=false;break;}
+        bool shared=k==6&&g->start==out->groups[5].start&&g->end==out->groups[5].end;
+        for(int d=g->start;d<=g->end;d++){for(unsigned j=0;j<used;j++)if(seen[j]==d&&!shared)ok=false;seen[used++]=d;}
+        for(int j=2;ok&&j<cJSON_GetArraySize(v);j++){const cJSON *w=cJSON_GetArrayItem(v,j);cd_date_t d;if(!cJSON_IsString(w)||!cd_parse(w->valuestring,&d)||!cd_holiday_day_valid(d,year,k)){ok=false;break;}int serial=cd_serial(d);for(unsigned z=0;z<used;z++)if(seen[z]==serial&&!shared)ok=false;seen[used++]=serial;g->work[g->work_count++]=serial;}
+        cd_sort_int(g->work,g->work_count);if(shared&&!cd_holiday_combined(out))ok=false;
+    }
+    char expected[9];snprintf(expected,sizeof(expected),"%08lx",(unsigned long)cd_holiday_hash(out));if(ok&&strcmp(expected,hash->valuestring))ok=false;
     cJSON_Delete(root);return ok;
 }
-static bool cd_load_year(int year,char dates[7][11]) {
-    char file[16],body[192];cd_filename(year,file);
-    if(page_sd_read(file,body,sizeof(body))==ESP_OK&&cd_decode_year(body,year,dates))return true;
-    const char *const *seed=year==2026?cd_seed_2026:year==2027?cd_seed_2027:NULL;
-    if(!seed)return false;
-    for(int i=0;i<7;i++)memcpy(dates[i],seed[i],11);
-    return true;
+static bool cd_load_year(int year,cd_holiday_year_t *out){
+    char file[16];cd_filename(year,file);char *body=malloc(CD_HOLIDAY_CACHE_BYTES);bool ok=body&&page_sd_read(file,body,CD_HOLIDAY_CACHE_BYTES)==ESP_OK&&cd_decode_year(body,year,out);free(body);
+    if(!ok)cd_holiday_builtin(year,out);
+    return out->groups[0].start!=0;
+}
+/* Bounded formatter; no escaping required for validated templates, ISO dates or constant names. */
+static bool cd_append(char *body,size_t size,size_t *pos,const char *format,...){
+    if(*pos>=size)return false;
+    va_list ap;va_start(ap,format);int n=vsnprintf(body+*pos,size-*pos,format,ap);va_end(ap);if(n<0||(size_t)n>=size-*pos)return false;*pos+=(size_t)n;return true;
+}
+static bool cd_encode_year(const cd_holiday_year_t *y,char *body,size_t size){
+    size_t pos=0;if(!cd_append(body,size,&pos,"{\"version\":2,\"year\":%d,\"source\":\"%s\",\"fetched\":%lu,\"hash\":\"%08lx\",\"groups\":[",y->year,y->source,(unsigned long)y->fetched,(unsigned long)cd_holiday_hash(y)))return false;
+    for(int i=0;i<7;i++){const cd_holiday_t *g=&y->groups[i];char a[11],b[11];cd_iso(g->start,a);cd_iso(g->end,b);if(!cd_append(body,size,&pos,"%s[\"%s\",\"%s\"",i?",":"",a,b))return false;for(unsigned j=0;j<g->work_count;j++){cd_iso(g->work[j],a);if(!cd_append(body,size,&pos,",\"%s\"",a))return false;}if(!cd_append(body,size,&pos,"]"))return false;}
+    return cd_append(body,size,&pos,"]}");
 }
 static int cd_kind_rank(unsigned kind){return cd_theme_rank(kind);}
+static bool cd_near(page_countdown_t r){return r.days<=1||r.days<=r.lead;}
 static bool cd_before(page_countdown_t a,page_countdown_t b,bool selection){
+    if(!selection&&a.grouped&&b.grouped&&cd_near(a)!=cd_near(b))return cd_near(a);
     if(selection&&a.priority!=b.priority)return a.priority<b.priority;
     if(a.days!=b.days)return a.days<b.days;
     return cd_kind_rank(a.kind)<cd_kind_rank(b.kind);
@@ -533,25 +559,31 @@ static void cd_insert(page_countdown_t rows[COUNTDOWN_MAX_ROWS],unsigned *n,unsi
     rows[at]=item;
 }
 static void cd_auto_row(page_countdown_t *r,int lead,bool always){
+    r->lead=lead;
     r->priority=r->days==0?0:r->days<=lead||r->days==1||always?2:3;
     r->progress=r->days==0?100:lead<=0||r->days>=lead?0:100*(lead-r->days)/lead;
 }
-/* Read-only preview data, same cache/seed path as the display. */
+/* Both calendar and rendered rows use the same validated cache. */
+static uint32_t s_cd_checked;
+static void cd_persist_check(uint32_t checked);
+static int s_cd_status, s_cd_updated;
+static int s_cd_year_status[2]; /* 0 unknown; 1 verified; 2 unpublished; negative failure. */
+static void cd_set_status(int index,int value){__atomic_store_n(&s_cd_year_status[index],value,__ATOMIC_RELAXED);}
 esp_err_t page_countdown_calendar(const struct tm *now,char *body,size_t size){
     if(!now||now->tm_year<125||now->tm_year>199)return ESP_ERR_INVALID_ARG;
-    char today[11];strftime(today,sizeof(today),"%Y-%m-%d",now);
-    int len=snprintf(body,size,"{\"today\":\"%s\",\"holidays\":[",today);if(len<0||(size_t)len>=size)return ESP_ERR_INVALID_SIZE;
-    size_t pos=(size_t)len;bool first=true;char dates[7][11];
-    for(int y=now->tm_year+1900;y<=now->tm_year+1901&&y<=2099;y++)if(cd_load_year(y,dates))for(int i=0;i<7;i++){
-        len=snprintf(body+pos,size-pos,"%s{\"name\":\"%s\",\"date\":\"%s\"}",first?"":",",cd_holiday_names[i],dates[i]);
-        if(len<0||(size_t)len>=size-pos)return ESP_ERR_INVALID_SIZE;
-        pos+=(size_t)len;first=false;
+    char today[11];strftime(today,sizeof(today),"%Y-%m-%d",now);size_t pos=0;
+    if(!cd_append(body,size,&pos,"{\"today\":\"%s\",\"checked\":%lu,\"status\":%d,\"updated\":%d,\"yearStatus\":[%d,%d],\"holidays\":[",today,(unsigned long)__atomic_load_n(&s_cd_checked,__ATOMIC_RELAXED),__atomic_load_n(&s_cd_status,__ATOMIC_RELAXED),__atomic_load_n(&s_cd_updated,__ATOMIC_RELAXED),__atomic_load_n(&s_cd_year_status[0],__ATOMIC_RELAXED),__atomic_load_n(&s_cd_year_status[1],__ATOMIC_RELAXED)))return ESP_ERR_INVALID_SIZE;
+    bool first=true;cd_holiday_year_t *data=malloc(sizeof(*data));if(!data)return ESP_ERR_NO_MEM;bool ok=true;
+    for(int y=now->tm_year+1900;ok&&y<=now->tm_year+1901&&y<=2099;y++)if(cd_load_year(y,data))for(int i=0;ok&&i<7;i++){
+        if(i==6&&cd_holiday_combined(data))continue;
+        const cd_holiday_t *g=&data->groups[i];char a[11],b[11]="";cd_iso(g->start,a);if(g->end)cd_iso(g->end,b);
+        ok=cd_append(body,size,&pos,"%s{\"name\":\"%s\",\"year\":%d,\"date\":\"%s\",\"end\":\"%s\",\"duration\":%d,\"estimated\":%s,\"source\":\"%s\",\"fetched\":%lu,\"hash\":\"%08lx\",\"work\":[",first?"":",",i==5&&cd_holiday_combined(data)?"国庆节、中秋节":cd_holiday_names[i],y,a,b,g->end?g->end-g->start+1:0,g->end?"false":"true",data->source,(unsigned long)data->fetched,(unsigned long)cd_holiday_hash(data));
+        for(unsigned j=0;ok&&j<g->work_count;j++){cd_iso(g->work[j],a);ok=cd_append(body,size,&pos,"%s\"%s\"",j?",":"",a);}if(ok)ok=cd_append(body,size,&pos,"]}");first=false;
     }
-    if(size-pos<3)return ESP_ERR_INVALID_SIZE;
-    memcpy(body+pos,"]}",3);return ESP_OK;
+    free(data);return ok&&cd_append(body,size,&pos,"]}")?ESP_OK:ESP_ERR_INVALID_SIZE;
 }
 unsigned page_countdown_rows(const struct tm *now,page_countdown_t rows[COUNTDOWN_MAX_ROWS],bool *holiday_pending) {
-    unsigned n=0;*holiday_pending=false; if(!now)return 0;
+    unsigned n=0,candidates=0;*holiday_pending=false; if(!now)return 0;
     cd_date_t today={now->tm_year+1900,now->tm_mon+1,now->tm_mday};
     if(today.y<2025||today.y>2099||today.m<1||today.m>12||today.d<1||today.d>cd_month_days(today.y,today.m))return 0;
     char *body=malloc(COUNTDOWN_BYTES);if(!body)return 0;
@@ -566,82 +598,64 @@ unsigned page_countdown_rows(const struct tm *now,page_countdown_t rows[COUNTDOW
         if(row.kind==3&&!cd_bool_default(root,"salary",true))continue;
         if(fixed>=0)lead=fixed;
         if(!cd_next_target(today,anchor,mode,lead,&target,&row.days,&row.progress))continue;
+        row.lead=lead;
+        if(mode==1&&row.kind==1&&target.y>=anchor.y){row.milestone=target.y-anchor.y;int mt=cd_int_default(it,"milestoneType",0,2,0);row.age=mt==1||(mt==0&&strstr(cJSON_GetObjectItemCaseSensitive(it,"name")->valuestring,"生日"));}
         const bool pinned=cd_bool_default(it,"pinned",false),always=cd_bool_default(it,"always",false);
         if(lead==0&&row.days>0&&!pinned&&!always)continue;
         row.priority=row.days==0?0:pinned?1:row.days==1||row.days<=lead||always?2:4;
         snprintf(row.name,sizeof(row.name),"%s",cJSON_GetObjectItemCaseSensitive(it,"name")->valuestring);
-        struct tm dt={.tm_year=target.y-1900,.tm_mon=target.m-1,.tm_mday=target.d};strftime(row.date,sizeof(row.date),"%Y-%m-%d",&dt);cd_insert(rows,&n,limit,row);
+        struct tm dt={.tm_year=target.y-1900,.tm_mon=target.m-1,.tm_mday=target.d};strftime(row.date,sizeof(row.date),"%Y-%m-%d",&dt);candidates++;cd_insert(rows,&n,limit,row);
     }
-    if(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root,"weekend"))){page_countdown_t row={.kind=0};strcpy(row.name,"周末");row.days=now->tm_wday==0?0:6-now->tm_wday;cd_auto_row(&row,fixed>=0?fixed:cd_int_default(root,"weekendLead",0,31,cd_theme_lead(0)),cd_bool_default(root,"weekendAlways",false));struct tm dt=*now;dt.tm_mday+=row.days;dt.tm_hour=12;mktime(&dt);strftime(row.date,sizeof(row.date),"%Y-%m-%d",&dt);cd_insert(rows,&n,limit,row);}
+    if(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root,"weekend"))){page_countdown_t row={.kind=0};strcpy(row.name,"周末");row.days=now->tm_wday==0?0:6-now->tm_wday;cd_auto_row(&row,fixed>=0?fixed:cd_int_default(root,"weekendLead",0,31,cd_theme_lead(0)),cd_bool_default(root,"weekendAlways",false));struct tm dt=*now;dt.tm_mday+=row.days;dt.tm_hour=12;mktime(&dt);strftime(row.date,sizeof(row.date),"%Y-%m-%d",&dt);candidates++;cd_insert(rows,&n,limit,row);}
     if(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root,"holidays"))){
-        char dates[7][11]; bool found=false;
-        for(int y=today.y;y<=today.y+1&&y<=2099;y++)if(cd_load_year(y,dates)){
-            for(int i=0;i<7;i++){page_countdown_t row={.kind=2};cd_date_t dt;if(!cd_parse(dates[i],&dt))continue;
-                row.days=cd_serial(dt)-cd_serial(today);if(row.days<0)continue;
-                found=true;cd_auto_row(&row,fixed>=0?fixed:cd_int_default(root,"holidayLead",0,366,cd_theme_lead(2)),cd_bool_default(root,"holidayAlways",false));memcpy(row.date,dates[i],11);snprintf(row.name,sizeof(row.name),"%s",cd_holiday_names[i]);
-                cd_insert(rows,&n,limit,row);
-            }
-        }
-        *holiday_pending=!found;
+        cd_holiday_year_t *data=malloc(sizeof(*data));bool found[7]={0};bool any=false;
+        if(data){for(int y=today.y;y<=today.y+1&&y<=2099;y++)if(cd_load_year(y,data))for(int i=0;i<7;i++){
+            if(found[i]||(i==6&&cd_holiday_combined(data)))continue;
+            const cd_holiday_t *g=&data->groups[i];page_countdown_t row={.kind=2};
+            row.days=g->start-cd_serial(today);if(row.days<0)continue;found[i]=true;if(i==5&&cd_holiday_combined(data))found[6]=true;any=true;row.estimated=g->end==0;row.holiday_days=g->end?g->end-g->start+1:0;
+            cd_auto_row(&row,fixed>=0?fixed:cd_int_default(root,"holidayLead",0,366,cd_theme_lead(2)),cd_bool_default(root,"holidayAlways",false));cd_iso(g->start,row.date);snprintf(row.name,sizeof(row.name),"%s",i==5&&cd_holiday_combined(data)?"国庆节、中秋节":cd_holiday_names[i]);candidates++;cd_insert(rows,&n,limit,row);
+        }free(data);}*holiday_pending=!any;
     }
+    for(unsigned i=0;i<n;i++){rows[i].highlight=cd_bool_default(root,"highlight",true);rows[i].grouped=candidates>limit&&cd_bool_default(root,"grouped",false);}
     for(unsigned i=1;i<n;i++){page_countdown_t row=rows[i];unsigned j=i;while(j&&cd_before(row,rows[j-1],false)){rows[j]=rows[j-1];--j;}rows[j]=row;}
     cJSON_Delete(root);return n;
 }
-/* Fetch the public holiday-cn JSON via HTTPS, validate year and the seven holiday groups.
- * Cache only normalized dates; invalid / incomplete data never replaces a valid cache. */
-static bool cd_parse_remote(const char *body,int year,char dates[7][11]) {
-    cJSON *root=cJSON_ParseWithOpts(body,NULL,true);const cJSON *days=cJSON_GetObjectItemCaseSensitive(root,"days");
-    bool ok=cd_integer(cJSON_GetObjectItemCaseSensitive(root,"year"),year,year)&&cJSON_IsArray(days)&&cJSON_GetArraySize(days)<=100;
-    memset(dates,0,7*11);
-    const cJSON *it;
-    if(ok)cJSON_ArrayForEach(it,days){const cJSON *name=cJSON_GetObjectItemCaseSensitive(it,"name"),*date=cJSON_GetObjectItemCaseSensitive(it,"date"),*off=cJSON_GetObjectItemCaseSensitive(it,"isOffDay");cd_date_t v;
-        if(!cJSON_IsString(name)||!cJSON_IsString(date)||!cJSON_IsBool(off)||!cd_parse(date->valuestring,&v)||(v.y!=year&&v.y!=year-1)){ok=false;break;}
-        if(!cJSON_IsTrue(off))continue;
-        for(int i=0;i<7;i++)if(strstr(name->valuestring,cd_holiday_names[i])&&(!dates[i][0]||strcmp(date->valuestring,dates[i])<0))memcpy(dates[i],date->valuestring,11);
-    }
-    for(int i=0;i<7;i++)if(!dates[i][0])ok=false;
-    cJSON_Delete(root);return ok;
+/* Isolated network worker; bounded response (8 KiB), TLS freed before parsing. */
+static int cd_fetch_year(const char *pattern,int y,cd_holiday_year_t *out){
+    char url[CD_HOLIDAY_SOURCE_MAX+1];const char *mark=strstr(pattern,"{YEAR}");if(!mark)return -3;
+    int len=snprintf(url,sizeof(url),"%.*s%04d%s",(int)(mark-pattern),pattern,y,mark+6);if(len<0||(size_t)len>=sizeof(url))return -3;
+    const esp_http_client_config_t config={.url=url,.timeout_ms=9000,.crt_bundle_attach=esp_crt_bundle_attach,.disable_auto_redirect=true,.user_agent="HueLeafFirmware/1.0"};
+    esp_http_client_handle_t c=esp_http_client_init(&config);if(!c)return -4;
+    int status=-1;char *body=NULL;int n=0;
+    esp_err_t err=esp_http_client_open(c,0);
+    if(err==ESP_OK&&esp_http_client_fetch_headers(c)>=0){int code=esp_http_client_get_status_code(c);if(code==404)status=2;else if(code==200){body=malloc(8192);if(body){n=esp_http_client_read_response(c,body,8191);status=n>=0&&n<8191&&esp_http_client_is_complete_data_received(c)?0:-3;}else status=-4;}else status=-2;}
+    if(status==-1){int tls=0,flags=0;(void)esp_http_client_get_and_clear_last_tls_error(c,&tls,&flags);if(flags)status=-5;else if(esp_http_client_get_errno(c)==ETIMEDOUT)status=-6;}
+    esp_http_client_cleanup(c);
+    if(status==0){body[n]=0;if(n==0)status=2;else if(cd_holiday_parse(body,y,out)){strcpy(out->source,pattern);out->fetched=(uint32_t)time(NULL);status=1;wifi_mgr_confirm_internet();}else status=-3;}
+    free(body);return status;
 }
-esp_err_t page_sync_countdown(const struct tm *now, bool *verified) {
-    *verified=false;
-    if(!tf_card_is_mounted())return ESP_OK; /* Offline seeds remain usable. */
-    const int year=now->tm_year+1900;
-    if(year<2025||year>2099)return ESP_ERR_INVALID_ARG;
-    esp_err_t result=ESP_OK;
-    bool changed=false;
-    const char *const urls[]={"https://cdn.jsdelivr.net/gh/NateScarlet/holiday-cn@master",
-        "https://raw.githubusercontent.com/NateScarlet/holiday-cn/master"};
-    /* Next-year announcements are normally issued near year-end; an unpublished
-     * next year is retried at the next daily sync, not in a tight retry loop. */
+esp_err_t page_sync_countdown(const struct tm *now, bool *verified){
+    *verified=false;if(!tf_card_is_mounted())return ESP_ERR_INVALID_STATE;
+    const int year=now->tm_year+1900;if(year<2025||year>2099)return ESP_ERR_INVALID_ARG;
+    char *config=malloc(COUNTDOWN_BYTES);cJSON *root=config&&page_countdown_get(config,COUNTDOWN_BYTES)==ESP_OK?cJSON_ParseWithOpts(config,NULL,true):NULL;free(config);
+    const cJSON *custom=cJSON_GetObjectItemCaseSensitive(root,"holidayUrls");const int source_count=cJSON_IsArray(custom)?cJSON_GetArraySize(custom):2;
+    cd_holiday_year_t *data=malloc(sizeof(*data)),*old=malloc(sizeof(*old));char *record=malloc(CD_HOLIDAY_CACHE_BYTES);int updates=0;esp_err_t result=ESP_OK;
+    if(!data||!old||!record){result=ESP_ERR_NO_MEM;goto done;}
     for(int y=year;y<=year+1&&y<=2099;y++){
-        if(y!=year&&now->tm_mon<9)break;
-        char dates[7][11];bool ok=false;
-        for(unsigned i=0;i<sizeof(urls)/sizeof(urls[0])&&!ok&&!net_sync_expired();i++){
-            char url[160];snprintf(url,sizeof(url),"%s/%04d.json",urls[i],y);
-            esp_http_client_handle_t client=open_url(url);
-            if(!client)continue;
-            /* Keep the response on the heap, release TLS before cJSON allocation. */
-            char *body=malloc(8192);
-            int n=body?esp_http_client_read_response(client,body,8191):-1;
-            bool complete=esp_http_client_is_complete_data_received(client);
-            esp_http_client_cleanup(client);
-            if(body&&n>0&&n<8191&&complete){body[n]=0;ok=cd_parse_remote(body,y,dates);}
-            free(body);
+        int status=-1,last_failure=-1;bool missing=false,failed=false;
+        for(int i=0;i<source_count&&status!=1&&!net_sync_expired();i++){
+            const char *pattern=custom?cJSON_GetArrayItem(custom,i)->valuestring:cd_holiday_urls[i];
+            for(int attempt=0;attempt<2&&!net_sync_expired();attempt++){status=cd_fetch_year(pattern,y,data);if(status==1)break;if(status==2){missing=true;break;}failed=true;last_failure=status;}
         }
-        if(!ok){if(y==year)result=ESP_ERR_NOT_FINISHED;continue;}
-        char old[7][11],file[16],record[192],previous[192];cd_filename(y,file);
-        bool differs=!cd_load_year(y,old)||memcmp(old,dates,sizeof(dates));
-        int len=snprintf(record,sizeof(record),"[\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\"]",dates[0],dates[1],dates[2],dates[3],dates[4],dates[5],dates[6]);
-        if(len<=0||(size_t)len>=sizeof(record)){result=ESP_ERR_INVALID_SIZE;continue;}
-        if(page_sd_read(file,previous,sizeof(previous))!=ESP_OK||strcmp(previous,record)){
-            esp_err_t err=page_sd_write(file,record);
-            if(err!=ESP_OK){result=err;continue;}
-        }
-        if(y==year)*verified=true;
-        if(differs)changed=true;
+        if(status!=1){if(missing&&!failed)status=2;else if(status==2)status=last_failure;cd_set_status(y-year,status);if(y==year||status!=2)result=ESP_ERR_NOT_FINISHED;continue;}
+        char file[16];cd_filename(y,file);bool had=cd_load_year(y,old);uint32_t hash=cd_holiday_hash(data);int changed=0;
+        for(int k=0;k<7;k++)if(!had||memcmp(&data->groups[k],&old->groups[k],sizeof(cd_holiday_t)))changed++;
+        bool cached=had&&cd_holiday_template(old->source);bool same=cached&&hash==cd_holiday_hash(old)&&!strcmp(old->source,data->source);
+        if(!same){if(!cd_encode_year(data,record,CD_HOLIDAY_CACHE_BYTES)||page_sd_write(file,record)!=ESP_OK){cd_set_status(y-year,-4);result=ESP_FAIL;continue;}}
+        updates+=changed;cd_set_status(y-year,1);if(y==year)*verified=true;
     }
-    if(changed)app_display_countdown_data_changed();
-    return result;
+done:
+    free(data);free(old);free(record);cJSON_Delete(root);const uint32_t checked=(uint32_t)time(NULL);__atomic_store_n(&s_cd_checked,checked,__ATOMIC_RELAXED);cd_persist_check(checked);__atomic_store_n(&s_cd_status,result==ESP_OK?1:-1,__ATOMIC_RELAXED);__atomic_store_n(&s_cd_updated,updates,__ATOMIC_RELAXED);if(updates)app_display_countdown_data_changed();return result;
 }
 
 typedef struct {
@@ -939,8 +953,16 @@ void page_trip_opened(void)
     if (wifi_mgr_is_sta_up()) net_sync_request(NET_SYNC_TRIP_OPEN);
 }
 
+static void cd_persist_check(uint32_t checked){
+    nvs_handle_t h;if(nvs_open("sync",NVS_READWRITE,&h)!=ESP_OK)return;
+    uint32_t previous=0;(void)nvs_get_u32(h,"hol_checked",&previous);
+    if(previous!=checked&&nvs_set_u32(h,"hol_checked",checked)==ESP_OK)(void)nvs_commit(h);
+    nvs_close(h);
+}
 esp_err_t page_data_init(void)
 {
+    nvs_handle_t cd_settings;
+    if(nvs_open("sync",NVS_READONLY,&cd_settings)==ESP_OK){(void)nvs_get_u32(cd_settings,"hol_checked",&s_cd_checked);nvs_close(cd_settings);}
     s_files = xSemaphoreCreateMutex();
     s_trips_lock = xSemaphoreCreateMutex();
     if (!s_files || !s_trips_lock) return ESP_ERR_NO_MEM;

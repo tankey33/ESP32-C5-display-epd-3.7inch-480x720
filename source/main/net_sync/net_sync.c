@@ -25,7 +25,7 @@ static int s_error;
 #define DAILY_OFF (1u << 31)
 #define AUTO_CLOSE (1u << 15)
 static uint32_t s_window = (210u << 16) | 330u;
-static uint32_t s_retry_epoch, s_running_tasks, s_radio_seconds;
+static uint32_t s_retry_epoch, s_running_tasks, s_radio_seconds, s_holiday_retry;
 typedef struct { uint32_t at, tasks; int result; } sync_record_t;
 static sync_record_t s_records[50];
 static unsigned s_record_count, s_record_next;
@@ -44,6 +44,7 @@ esp_err_t net_sync_start(void)
         (void)nvs_get_u32(settings, "trips_ok", &s_last_trips);
         (void)nvs_get_u32(settings, "clock_ok", &s_last_clock);
         (void)nvs_get_u32(settings, "holidays_ok", &s_last_holidays);
+        (void)nvs_get_u32(settings, "hol_retry", &s_holiday_retry);
         nvs_close(settings);
     }
     s_radio = xSemaphoreCreateMutex();
@@ -132,8 +133,11 @@ int net_sync_status(char *out, size_t size)
         records[i] = s_records[(s_record_next + 49 - i) % 50];
     portEXIT_CRITICAL(&s_records_lock);
     const uint32_t window = __atomic_load_n(&s_window, __ATOMIC_ACQUIRE);
+    uint32_t holiday_next=__atomic_load_n(&s_holiday_retry,__ATOMIC_RELAXED);
+    struct tm local;const time_t epoch=time(NULL);
+    if(holiday_next<=(uint32_t)epoch){holiday_next=0;if(!(window&DAILY_OFF)&&dashboard_local_time(&local)){local.tm_hour=(int)((window>>16)&2047u)/60;local.tm_min=(int)((window>>16)&2047u)%60;local.tm_sec=0;time_t next=mktime(&local);if(next<=epoch){local.tm_mday++;next=mktime(&local);}holiday_next=(uint32_t)next;}}
     int used = snprintf(out, size,
-        "{\"busy\":%s,\"clock\":%lu,\"weather\":%lu,\"history\":%lu,\"trips\":%lu,\"holidays\":%lu,\"error\":%d,\"retry\":%lu,\"start\":%lu,\"end\":%lu,\"daily\":%s,\"auto_close\":%s,\"tasks\":%lu,\"radio_seconds\":%lu,\"logs\":[",
+        "{\"busy\":%s,\"clock\":%lu,\"weather\":%lu,\"history\":%lu,\"trips\":%lu,\"holidays\":%lu,\"error\":%d,\"retry\":%lu,\"holiday_next\":%lu,\"start\":%lu,\"end\":%lu,\"daily\":%s,\"auto_close\":%s,\"tasks\":%lu,\"radio_seconds\":%lu,\"logs\":[",
         net_sync_busy() ? "true" : "false",
         (unsigned long)__atomic_load_n(&s_last_clock, __ATOMIC_RELAXED),
         (unsigned long)__atomic_load_n(&s_last_weather, __ATOMIC_RELAXED),
@@ -142,6 +146,7 @@ int net_sync_status(char *out, size_t size)
         (unsigned long)__atomic_load_n(&s_last_holidays, __ATOMIC_RELAXED),
         __atomic_load_n(&s_error, __ATOMIC_RELAXED),
         (unsigned long)__atomic_load_n(&s_retry_epoch, __ATOMIC_RELAXED),
+        (unsigned long)holiday_next,
         (unsigned long)((window >> 16) & 2047u), (unsigned long)(window & 2047u),
         window & DAILY_OFF ? "false" : "true", window & AUTO_CLOSE ? "true" : "false",
         (unsigned long)__atomic_load_n(&s_running_tasks, __ATOMIC_RELAXED),
@@ -181,7 +186,7 @@ static esp_err_t run_job(uint32_t bit, const struct tm *date, bool manual)
     if (bit == NET_SYNC_HOLIDAYS) {
         const uint32_t last=__atomic_load_n(&s_last_holidays,__ATOMIC_RELAXED);
         const time_t now=time(NULL);
-        if(!manual && last && now>=(time_t)last && now-(time_t)last<20*3600)return ESP_OK;
+        if(!manual && last && now>=(time_t)last && ((last+28800u)/86400u)==(((uint32_t)now+28800u)/86400u))return ESP_OK;
         bool verified=false;
         const esp_err_t err=page_sync_countdown(date,&verified);
         if(err==ESP_OK&&verified)note_success("holidays_ok",&s_last_holidays);
@@ -230,6 +235,7 @@ static void run(void *arg)
     int last_day = -1, window_day = -1;
     int64_t scheduled_until = 0;
     const unsigned delays[] = {300, 1800, 7200};
+    const unsigned holiday_delays[] = {3600,21600,86400};
     for (;;) {
         uint32_t requests = 0;
         xTaskNotifyWait(0, UINT32_MAX, &requests, pdMS_TO_TICKS(30000));
@@ -266,6 +272,7 @@ static void run(void *arg)
         pending |= requests & (NET_SYNC_ALL | NET_SYNC_TRIP_OPEN | NET_SYNC_MANUAL);
         if (!valid) pending |= NET_SYNC_ALL;
         const bool manual = (pending & NET_SYNC_MANUAL) != 0;
+        const bool holiday_only=(requests&NET_SYNC_MANUAL)&&(requests&NET_SYNC_ALL)==NET_SYNC_HOLIDAYS;
         if ((!wifi_mgr_is_sta_up() && !wifi_mgr_has_credentials()) ||
                 (!manual && axp2101_low_battery_percent() >= 0)) continue;
         const int64_t started = esp_timer_get_time();
@@ -273,12 +280,18 @@ static void run(void *arg)
         uint32_t attempted = 0;
         for (unsigned i = 0; i < sizeof(jobs)/sizeof(jobs[0]); ++i) {
             sync_task_state_t *job = &jobs[i];
-            if (new_day) {
+            if(holiday_only&&job->bit!=NET_SYNC_HOLIDAYS)continue;
+            if(job->bit==NET_SYNC_HOLIDAYS&&!manual&&valid){
+                const uint32_t epoch=(uint32_t)time(NULL),last=__atomic_load_n(&s_last_holidays,__ATOMIC_RELAXED),retry=__atomic_load_n(&s_holiday_retry,__ATOMIC_RELAXED);
+                if(retry>epoch)continue;
+                if(last&&((last+28800u)/86400u)==((epoch+28800u)/86400u)){pending&=~job->bit;continue;}
+            }
+            if (new_day && job->bit!=NET_SYNC_HOLIDAYS) {
                 job->next_retry_at = 0;
                 job->fail_count = 0;
             }
             const bool reopened = job->bit == NET_SYNC_TRIP_OPEN && (requests & NET_SYNC_TRIP_OPEN);
-            if ((pending & job->bit) && (manual || restored || reopened || started >= job->next_retry_at))
+            if ((pending & job->bit) && (manual || (job->bit!=NET_SYNC_HOLIDAYS&&(restored || reopened)) || started >= job->next_retry_at))
                 attempted |= job->bit;
         }
         if (!attempted) continue;
@@ -318,9 +331,14 @@ static void run(void *arg)
                     const unsigned index = job->fail_count < 3 ? job->fail_count : 2;
                     if (job->fail_count < 4) ++job->fail_count;
                     const bool capped = job->fail_count >= 4 && clock_valid;
-                    const unsigned wait = capped ?
+                    const unsigned wait = job->bit==NET_SYNC_HOLIDAYS?holiday_delays[index]:capped ?
                         86400 - date.tm_hour * 3600 - date.tm_min * 60 - date.tm_sec : delays[index];
                     job->next_retry_at = esp_timer_get_time() + wait * SECOND;
+                }
+                if(job->bit==NET_SYNC_HOLIDAYS&&clock_valid){
+                    const uint32_t retry=err==ESP_OK?0:(uint32_t)time(NULL)+(uint32_t)((job->next_retry_at-esp_timer_get_time())/SECOND);
+                    __atomic_store_n(&s_holiday_retry,retry,__ATOMIC_RELAXED);
+                    nvs_handle_t h;if(nvs_open("sync",NVS_READWRITE,&h)==ESP_OK){if(nvs_set_u32(h,"hol_retry",retry)==ESP_OK)(void)nvs_commit(h);nvs_close(h);}
                 }
             }
             if ((pending & job->bit) && job->next_retry_at < next_retry) next_retry = job->next_retry_at;

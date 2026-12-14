@@ -16,7 +16,7 @@ try {
     $fw=Join-Path $root 'firmware'
     if (Test-Path (Join-Path $fw 'BUILD_REQUIRED.txt')) { throw 'Build required; no current images.' }
     $layout=Get-Content -LiteralPath (Join-Path $fw 'flash-layout.json') -Raw | ConvertFrom-Json
-    if ($layout.version -ne 'v2026.12.14.3' -or $layout.chip -ne 'esp32c5' -or $layout.flash_size -ne '4MB' -or $layout.flash_mode -ne 'dio' -or $layout.flash_freq -ne '80m' -or $layout.images.Count -ne 3) { throw 'Unexpected firmware layout or version.' }
+    if ($layout.version -ne 'v2026.12.14.4' -or $layout.chip -ne 'esp32c5' -or $layout.flash_size -ne '4MB' -or $layout.flash_mode -ne 'dio' -or $layout.flash_freq -ne '80m' -or $layout.images.Count -ne 3) { throw 'Unexpected firmware layout or version.' }
     $expected=@{'0x2000'='bootloader-0x2000.bin'; '0x8000'='partition-table-0x8000.bin'; '0x10000'='hueleaf-app-0x10000.bin'}
     $limits=@{'0x2000'=0x6000; '0x8000'=0x1000; '0x10000'=0x2f0000}
     foreach ($addr in $expected.Keys) {
@@ -29,7 +29,7 @@ try {
     }
     # Also check the embedded ESP-IDF application version, not just the manifest.
     $app=[IO.File]::ReadAllBytes((Join-Path $fw $expected['0x10000']))
-    if ([BitConverter]::ToUInt32($app,32) -ne 2882360370 -or [Text.Encoding]::ASCII.GetString($app,48,32).Trim([char]0) -ne 'v2026.12.14.3') { throw 'Application descriptor/version mismatch.' }
+    if ([BitConverter]::ToUInt32($app,32) -ne 2882360370 -or [Text.Encoding]::ASCII.GetString($app,48,32).Trim([char]0) -ne 'v2026.12.14.4') { throw 'Application descriptor/version mismatch.' }
     Write-Host 'Images verified. Close all serial monitors. No erase-flash will be performed.'
     & $py -m serial.tools.list_ports -v
     $base=@('-m','esptool','--chip','esp32c5','-p',$Port,'-b','115200')
@@ -62,7 +62,7 @@ try {
     Write-Host 'Flash verified. Release BOOT. Attempting watchdog reset.'
     & $py @base --before no_reset --after watchdog_reset --no-stub flash_id
     if ($LASTEXITCODE -ne 0) { Write-Warning 'Flash succeeded but automatic reset did not. Power off/on without holding BOOT.' }
-    else { Write-Host 'Reset command completed. Confirm v2026.12.14.3 in monitor.' }
+    else { Write-Host 'Reset command completed. Confirm v2026.12.14.4 in monitor.' }
 } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
 finally { if ($transcript) { Stop-Transcript | Out-Null } }
 exit $rc
